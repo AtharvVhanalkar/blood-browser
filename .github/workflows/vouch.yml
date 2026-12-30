@@ -64,6 +64,8 @@ jobs:
                       time.sleep(1)  # Space mutations to avoid secondary limits.
                   try:
                       with urlopen(req, timeout=30) as response:
+                          if method == "DELETE":
+                              return
                           return json.load(response)
                   except HTTPError as error:
                       if attempt == 3 or error.code not in (403, 429):
@@ -113,6 +115,8 @@ jobs:
               return result["permission"] in ("write", "maintain", "admin")
 
           def classify(user):
+              if not user or not user.get("login"):
+                  return "vouch:unvouched"
               login = user["login"].lower()
               if login in denounced:
                   return "vouch:denounced"
@@ -135,10 +139,14 @@ jobs:
           for pr in pulls:
               if pr["state"] != "open":
                   continue
-              desired = classify(pr["user"])
+              desired = classify(pr.get("user"))
               current = {label["name"].lower() for label in pr["labels"]}
               path = f'/issues/{pr["number"]}/labels'
               if desired not in current:
                   request(path, "POST", labels=[desired])
               for stale in (current & labels.keys()) - {desired}:
-                  request(path + "/" + quote(stale), "DELETE")
+                  try:
+                      request(path + "/" + quote(stale), "DELETE")
+                  except HTTPError as error:
+                      if error.code != 404:  # A stale label may already be gone.
+                          raise
