@@ -42,7 +42,7 @@ try {
         Assert (-not $odd) "Not commands: $odd"
         Assert ($commands.Count -eq @($commands.CompletionText | Select-Object -Unique).Count) 'Repeated commands'
         $html = @(Complete "$name ht")
-        Assert ($html.Count -eq 1 -and $html[0].ToolTip -ceq 'html: page markup') "Wrong completion of ht: $($html.ToolTip)"
+        Assert ($html.Count -eq 1 -and $html[0].ToolTip -ceq 'html URL Save page markup') "Wrong completion of ht: $($html.ToolTip)"
 
         $timeouts = @(Complete "$name screenshot --ti").CompletionText
         Assert ($timeouts -ccontains '--timeout' -and $timeouts -ccontains '--timeout-ms') "Missing options: $timeouts"
