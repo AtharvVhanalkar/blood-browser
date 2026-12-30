@@ -26,14 +26,24 @@ jobs:
     uses: ./.github/workflows/jog-access.yml
 
   update-helper:
-    # Hosted Ubuntu includes pwsh. The Windows PE is tested in programs.yml.
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: pwsh -NoProfile -File packaging/windows/test/update-linux.ps1
+      - if: runner.os == 'Linux'
+        run: |
+          pwsh -NoProfile -File packaging/windows/test/update-linux.ps1
+          pwsh -NoProfile -File packaging/windows/test/transaction.ps1
+      - if: runner.os == 'Windows'
+        # Windows PowerShell Add-Type can emit a standalone console fixture.
+        shell: powershell
+        run: ./packaging/windows/test/transaction.ps1
 
   integration:
     needs: jog-access
