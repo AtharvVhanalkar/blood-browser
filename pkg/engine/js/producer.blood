@@ -143,12 +143,12 @@ priv fn projected_total(rt: Runtime, frame: Frame, pc: u32, dst: u32, at: u32, f
 /// All guards succeeded. Keep the actual built-in species lookup, in
 /// its native window, then pay the same rooted callback and loop costs.
 /// There are no JS effects, and the inputs remain in the caller's frame.
-priv fn pay_projection(mut rt: Runtime, array: Value, n: u32) fails { Throw } {
+priv fn pay_projection(mut rt: Runtime, array: Value, n: u32, leaf: bool = false, fresh: bool = false) fails { Throw } {
     let saved = rt.new_target
     rt.depth += 1
     rt.new_target = UNDEFINED
     defer { rt.depth -= 1; rt.new_target = saved }
-    projection_body(mut rt, array, n)?
+    projection_body(mut rt, array, n,leaf,fresh)?
     rt.fuel -= 4
     if rt.fuel <= 0 || rt.terminated || rt.out_of_memory || rt.live_bytes+rt.debt > rt.heap_limit {
         rt.poll()?
@@ -156,17 +156,34 @@ priv fn pay_projection(mut rt: Runtime, array: Value, n: u32) fails { Throw } {
     }
 }
 
-priv fn projection_body(mut rt: Runtime, array: Value, n: u32) fails { Throw } {
+priv fn projection_body(mut rt: Runtime, array: Value, n: u32, leaf: bool, fresh: bool) fails { Throw } {
     rt.no_gc += 1
     defer { rt.no_gc -= 1 }
-    let _ = array_species_ctor(mut rt,array)?
+    if fresh {
+        // Only *subsequent*, virtual default-species arrays. The real
+        // first call reserved the stack window and established the same
+        // intrinsic getter in this realm. Its body returns 'this', takes
+        // no arguments and cannot run JS. Match apply's entry poll and
+        // native_window(window=false)'s exit poll under its GC guard.
+        rt.poll()?
+        if rt.fuel <= 0 { rt.refuel() }
+        rt.no_gc += 1
+        defer { rt.no_gc -= 1 }
+        rt.poll()?
+    } else { let _ = array_species_ctor(mut rt,array)? }
     let remaining = n
     while remaining > 0 {
         rt.poll()?
         let part = std.num.min(256u32,remaining)
         remaining -= part
         while part > 0 {
-            if rt.fuel > 8 && !rt.gc_due && !rt.full_due {
+            if leaf && rt.fuel > 0 {
+                // call_leaf consumes one unit, including its last
+                // positive unit; at zero a full rooted callback runs.
+                let take = std.num.min(part,rt.fuel.to_u32())
+                rt.fuel -= take.to_i32()
+                part -= take
+            } else if rt.fuel > 8 && !rt.gc_due && !rt.full_due {
                 let take = std.num.min((rt.fuel.to_u32()-1)/8, part)
                 rt.fuel -= (take*8).to_i32()
                 part -= take

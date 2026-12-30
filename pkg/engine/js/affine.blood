@@ -44,16 +44,20 @@ priv fn prepare_factor(mut rt: Runtime, frame: Frame, start: u32, stop: u32, reg
 }
 
 @inline(never)
-priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Value = EMPTY) -> Factor {
+priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Value = EMPTY, nonneg_arg: bool = false) -> Factor {
     if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
         rt.frames.len() >= 15997 || rt.recursion_guard && rt.depth >= rt.native_limit { return Factor {} }
     let info = rt.funcs[rt.hidden(f, 0).ix()]
     if info.reduction == 0 || info.prefix != 1 || rt.units[info.unit].realm != rt.realm ||
-        info.regs > 64 || rt.top.to_u64()+info.regs.to_u64() > std.num.min(rt.max_stack.to_u64(), rt.stack.len()) { return Factor {} }
+        info.regs > 64 || rt.top.to_u64()+info.regs.to_u64() > std.num.min(rt.max_stack.to_u64(), rt.stack.len()) {
+        return factor_extra(mut rt, caller, f, argument, nonneg_arg)
+    }
     let k = rt.kernels[info.reduction.to_u32()-1]
     if !argument.is_empty() && (k.heat != 0 || !argument.is_int()) { return Factor {} }
-    if !k.sum || k.factor || k.callback != 0 || k.xor_input != NIL || k.length > 8 ||
-        k.limit == 5 || k.acc == 5 || k.counter == 5 || k.length_site != NIL { return Factor {} }
+    if !k.sum || k.factor || k.callback != 0 || k.xor_input != NIL || k.predicate.source != NIL || k.length > 8 ||
+        k.limit == 5 || k.acc == 5 || k.counter == 5 || k.length_site != NIL {
+        return factor_extra(mut rt, caller, f, argument, nonneg_arg)
+    }
     let exit = rt.code[k.exit_slot]
     if exit >= info.end { return Factor {} }
     let result = rt.code[exit]
@@ -70,7 +74,7 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Val
     defer { rt.top = top }
     for i in top..rt.top { rt.stack[i] = EMPTY }
     rt.stack[top+1] = rt.hidden(f,1)
-    if !prepare_factor(mut rt, frame, info.start+1, k.test_pc, info.regs) { return Factor {} }
+    if !prepare_factor(mut rt, frame, info.start+1, k.test_pc, info.regs) { rt.top = top; return factor_extra(mut rt, caller, f, argument, nonneg_arg) }
     let index = rt.stack[top+k.counter]
     let bound = kernel_input(rt, frame, k.limit)
     let acc = rt.stack[top+k.acc]
@@ -80,7 +84,7 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Val
     let n = (if k.descending { left-right } else { right-left }) + (if k.inclusive { 1 } else { 0 })
     if n < 1 || n > 8192 { return Factor {} }
     if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { return Factor {} }
-    if k.calls != 0 && !k.closure {
+    if k.calls != 0 && !k.closure && k.callee != NIL {
         let leaf = kernel_input(rt, frame, k.inputs[k.callee-3])
         if k.forwarded != NIL && !forwarded_leaf(rt, leaf, k.forwarded) { return Factor {} }
         if k.projection {
@@ -105,7 +109,7 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Val
         // everything and compute this argument's actual sum once.
         rt.stack[top+5] = argument
         let v = fold_add(rt, frame, k, index.as_int(), step, n.to_u32(), acc)
-        if !v.is_number() { return Factor {} }
+        if !v.is_number() { rt.top = top; return factor_extra(mut rt, caller, f, argument, nonneg_arg) }
         let answer = if narrow { Value.int(js.num.to_int32(v.as_num())) } else { v }
         return Factor { answer, turns:n.to_u32(), cost:n.to_u32()*(k.calls+1) }
     }
@@ -113,11 +117,16 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Val
     let zero = fold_add(rt, frame, k, index.as_int(), step, n.to_u32(), acc)
     rt.stack[top+5] = Value.int(1)
     let one = fold_add(rt, frame, k, index.as_int(), step, n.to_u32(), acc)
-    if !zero.is_number() || !one.is_number() { return Factor {} }
+    if !zero.is_number() || !one.is_number() { rt.top = top; return factor_extra(mut rt, caller, f, argument, nonneg_arg) }
     let start = zero.as_num()
     let delta = one.as_num()-start
-    if !start.is_finite() || start.abs() > 4503599627370496.0 || start.to_i64().to_f64() != start ||
+    if !start.is_finite() || start.abs() > 4503599627370496.0 ||
         !delta.is_finite() || delta.abs() > 73728.0 || delta.to_i32().to_f64() != delta { return Factor {} }
+    let base_i64 = if start.to_i64().to_f64() == start {
+        start.to_i64()
+    } else if narrow && nonneg_arg && start >= 0.0 && delta >= 0.0 {
+        start.floor().to_i64()
+    } else { return Factor {} }
     if !narrow && (start < -2147483648.0 || start > 2147483647.0) { return Factor {} }
-    Factor { base:start.to_i64().to_i32(), slope:delta.to_i32(), turns:n.to_u32(), cost:n.to_u32()*(k.calls+1) }
+    Factor { base:base_i64.to_i32(), slope:delta.to_i32(), turns:n.to_u32(), cost:n.to_u32()*(k.calls+1) }
 }

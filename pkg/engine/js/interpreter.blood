@@ -772,6 +772,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         let v = typed_get_quick(rt, obj.ix(), key.ix())
                         if !v.is_empty() { rt.stack[dst] = v; continue }
                     } else if typed_set_quick(mut rt, obj.ix(), key.ix(), rt.stack[dst]) { continue }
+                } else if op == INDEX && key.is_int() && key.as_int() >= 0 && obj.is_object() &&
+                    (rt.heap[obj.ix()] >> 32).to_u8() == CLASS_HOST &&
+                    !rt.worlds && rt.realm == rt.host.bindings.realm {
+                    let v = web.fast_host_index(mut rt, obj.ix(), key.ix())
+                    if !v.is_empty() { rt.stack[dst] = v; continue }
                 }
                 // For-in produces interned keys. Identity suffices on
                 // a hit; other strings and all descriptors use [[Get]].
@@ -956,6 +961,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     if op != NEW {
                         let q = quick_number(rt, f)
                         if op == CALL && c == 1 && (q == Q_PROJECT || q == Q_FILTER) &&
+                            pc < rt.funcs[frame.func].end && (rt.code[pc]&65535) == FLOW_LINK {
+                            let next = transform_chain(mut rt, frame, base+b, a, pc, q)?
+                            if next != 0 { pc = next; continue }
+                        }
+                        if op == CALL && c == 1 && (q == Q_PROJECT || q == Q_FILTER) &&
                             rt.funcs[frame.func].reduction != 0 {
                             let sum = projected_total(rt, frame, pc, dst, base+b, q == Q_FILTER)
                             if sum.target != 0 {
@@ -970,11 +980,36 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                                 pc = sum.target
                                 continue
                             }
+                        } else if q == Q_SPLIT && op == CALL && c == 1 {
+                            let piece = split_result(mut rt, frame, pc, a, base+b)?
+                            if !piece.is_empty() {
+                                rt.stack[base+rt.code[pc+2]] = piece
+                                rt.ret = UNDEFINED
+                                pc += 5
+                                continue
+                            }
                         } else if q != 0 {
-                            let v = if q >= Q_LOWER && q <= Q_STARTS { quick_string(mut rt, q, base + b, c)? }
+                            let v = if (q >= Q_LOWER && q <= Q_STARTS) || q == Q_SLICE { quick_string(mut rt, q, base + b, c)? }
                                 else if q >= Q_SET_ADD && q <= Q_MAP_HAS { quick_table(mut rt, q, base + b, c)? }
+                                else if q == Q_RX_TEST || q == Q_RX_EXEC { quick_rx(mut rt, q, base + b, c)? }
+                                else if q == Q_JOIN { quick_join(mut rt, base + b, c)? }
+                                else if q == Q_REPLACE { quick_replace(mut rt, base + b, c)? }
+                                else if q == Q_JSON_PARSE || q == Q_JSON_STRINGIFY { quick_json(mut rt, q, base + b, c)? }
                                 else { quick_native(mut rt, q, base + b, c) }
                             if !v.is_empty() { rt.stack[dst] = v; continue }
+                        } else if (rt.heap[f.ix() + 2] & (NATIVE_NODE_METHOD.to_u64() << 36)) != 0 &&
+                            !rt.worlds && rt.realm == rt.host.bindings.realm &&
+                            (rt.heap[f.ix() + 2] >> 40) == rt.realm.to_u64() &&
+                            rt.depth < rt.max_depth && (!rt.recursion_guard || rt.depth < rt.native_limit) &&
+                            rt.fuel > 4 && !rt.terminated && !rt.out_of_memory &&
+                            rt.live_bytes + rt.debt <= rt.heap_limit {
+                            let v = web.node_method(mut rt, rt.stack[base + b + 1], rt.heap[f.ix() + 4].to_u32(), base + b + 2, c)
+                            if !v.is_empty() {
+                                rt.fuel -= 4
+                                rt.ret = UNDEFINED
+                                rt.stack[dst] = v
+                                continue
+                            }
                         }
                     }
                     if op != NEW && (f == rt.proto(F_FUNCTION_APPLY) || f == rt.proto(F_FUNCTION_CALL)) &&
@@ -1538,6 +1573,43 @@ priv fn key_omitted(mut rt: Runtime, list: u32, n: u32, k: Key) -> bool fails { 
 
 priv fn copy_properties(mut rt: Runtime, dst: Value, src: Value, omit: Value) fails { Throw } {
     if src.is_nullish() && omit.is_undefined() { return }
+    if omit.is_undefined() && src.is_object() && rt.kind_of(src.ix()) == CLASS_OBJECT && rt.kind_of(dst.ix()) == CLASS_OBJECT {
+        let so = src.ix()
+        let do_ix = dst.ix()
+        let sh = rt.heap[so]
+        if sh & HF_LAZY == 0 && rt.elems(so) == 0 {
+            let s_id = sh.to_u32()
+            let ss = rt.shapes[s_id]
+            if ss.flags & (SF_DICT | SF_INDEXES) == 0 && ss.hidden == 0 && ss.count <= ss.inline_slots {
+                let d_id = rt.shape_of(do_ix)
+                let ds = rt.shapes[d_id]
+                let all_plain_enum = true
+                let all_default_flags = true
+                for i in 0u32..ss.count {
+                    let pr = rt.tables[ss.table].props[i]
+                    if pr.flags & ACCESSOR != 0 { all_plain_enum = false; break }
+                    if pr.flags & ENUMERABLE == 0 { all_default_flags = false }
+                    else if pr.flags != PLAIN || pr.slot != i { all_default_flags = false }
+                }
+                if all_plain_enum {
+                    if all_default_flags && ds.count == 0 && ds.hidden == 0 && ds.flags == 0 &&
+                        ss.flags == 0 && ds.proto == ss.proto && ds.inline_slots == ss.inline_slots &&
+                        rt.elems(do_ix) == 0 && rt.heap[do_ix] & (HF_WATCHED | HF_LAZY) == 0 {
+                        rt.set_shape(do_ix, s_id)
+                        for i in 0u32..ss.count { rt.heap[do_ix + 2 + i] = rt.heap[so + 2 + i] }
+                        return
+                    }
+                    for i in 0u32..ss.count {
+                        let pr = rt.tables[ss.table].props[i]
+                        if pr.flags & ENUMERABLE != 0 {
+                            rt.create(dst, Key { bits: pr.key }, Value { bits: rt.heap[so + 2 + pr.slot] })?
+                        }
+                    }
+                    return
+                }
+            }
+        }
+    }
     let o = rt.to_object(src)?
     let at = o.ix()
     let shape = rt.shape_of(at)

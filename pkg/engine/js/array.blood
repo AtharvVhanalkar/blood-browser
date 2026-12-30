@@ -426,8 +426,40 @@ priv fn rearrange(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> Value 
 
 /// Collect first, then stable bottom-up merges. Comparator calls may change the original.
 priv fn array_sort(mut rt: Runtime, o: Value, n: u64, compare: Value, copy: bool) -> Value fails { Throw } {
-    let items: Vec<Value> = []
     if n > rt.heap_limit / 16 { fail rt.range_error("Array too large to sort") }
+    if !compare.is_undefined() && n <= 131072 && rt.class_of(o) == CLASS_ARRAY {
+        let f = sort_callback(rt, compare)
+        if f.numbers {
+            let list = if copy {
+                let oh = rt.heap[o.ix()]
+                let l = rt.elems(o.ix())
+                if oh & HF_LAZY == 0 && rt.shapes[oh.to_u32()].flags & SF_INDEXES == 0 && n <= rt.list_cap(l) { l } else { 0 }
+            } else { free_list(rt, o, n) }
+            if list != 0 {
+                if n < 2 {
+                    if !copy { return o }
+                    let out = rt.new_array_sized(n.to_u32())
+                    if n == 1 {
+                        let v = rt.list_get(list, 0)
+                        if !v.is_empty() { rt.list_set(rt.elems(out.ix()), 0, v); return out }
+                    } else { return out }
+                } else if !copy {
+                    if sort_dense_ints(mut rt, list, n, f.descending)? { return o }
+                } else {
+                    let all_ints = true
+                    let first = list.to_u64() + 1
+                    for i in 0..n { if rt.heap[first + i] >> 48 != TAG_INT { all_ints = false; break } }
+                    if all_ints {
+                        let out = rt.new_array_sized(n.to_u32())
+                        let dst = rt.elems(out.ix())
+                        std.buf.copy_within<u64>(mut rt.heap.items, dst.to_u64() + 1, first, n)
+                        if sort_dense_ints(mut rt, dst, n, f.descending)? { return out }
+                    }
+                }
+            }
+        }
+    }
+    let items: Vec<Value> = []
     for i in 0..n {
         if i % 256 == 0 { rt.poll()? }
         let list = if rt.class_of(o) == CLASS_ARRAY { rt.elems(o.ix()) } else { 0 }
@@ -506,25 +538,31 @@ priv fn join_bytes(mut rt: Runtime, array: Value, n: u32, separator: Value) -> V
         n != rt.array_len(array.ix()) || n > rt.list_cap(list) { return EMPTY }
     let width = rt.str_len(separator).to_u64()
     let len = width*(n-1).to_u64()
-    for i in 0u32..n {
-        let v = rt.list_get(list,i)
-        if !v.is_string() || rt.heap[v.ix()] & (HF_WIDE|HF_ROPE) != 0 { return EMPTY }
-        len += rt.str_len(v).to_u64()
+    let first = list.to_u64()+1
+    for bits in rt.heap[first..first+n.to_u64()] {
+        if bits>>48 != TAG_STRING { return EMPTY }
+        let h = rt.heap[bits.to_u32()]
+        if h & (HF_WIDE|HF_ROPE) != 0 { return EMPTY }
+        len += h.to_u32().to_u64()
     }
     if len < 2 || len > 262144 || len > rt.heap_limit/2 ||
         rt.live_bytes+rt.debt+len+4096 > rt.heap_limit || rt.latin.len()+len > 0x7FFF_FFFF { return EMPTY }
     let start = rt.latin.len()
     let off = rt.heap[separator.ix()+1].to_u32().to_u64()
+    let sep = if width == 1 { rt.latin[off] } else { 0u8 }
     latin_room(mut rt,len)
     for i in 0u32..n {
-        if i&255 == 0 { rt.poll()? }
-        if i != 0 && width > 0 {
-            let to = rt.latin.len()
-            std.buf.copy_within<u8>(mut rt.latin.items,to,off,width)
+        if i != 0 && i&255 == 0 { rt.poll()? }
+        if i != 0 {
+            if width == 1 { rt.latin.push(sep) }
+            else if width != 0 {
+                let to = rt.latin.len()
+                std.buf.copy_within<u8>(mut rt.latin.items,to,off,width)
+            }
         }
-        let v = rt.list_get(list,i)
-        let at = rt.heap[v.ix()+1].to_u32().to_u64()
-        let count = rt.str_len(v).to_u64()
+        let v = rt.heap[list+1+i].to_u32()
+        let at = rt.heap[v+1].to_u32().to_u64()
+        let count = rt.heap[v].to_u32().to_u64()
         let to = rt.latin.len()
         if count > 0 { std.buf.copy_within<u8>(mut rt.latin.items,to,at,count) }
     }

@@ -14,7 +14,7 @@ priv fn plan_iteration(mut b: Builder, start: u32, end: u32, close: u32, it: u32
     let r = (binding>>8)&255
     let acc = (b.code[last-1]>>8)&255
     if binding != (MOV | (r<<8) | (tmp<<16)) || r < 5 || r >= tmp || acc < 5 || acc >= tmp || acc == r { return }
-    let k = Kernel { callback:4, counter:r, acc }
+    let k = Kernel { callback:4, counter:r, acc, test_pc:start, exit_slot:b.origin+end, sum:true }
     if !lower_loop(b.code[(close+3).to_u64()..last], mut k, tmp, b.site_base) || !additive(k) { return }
     b.emit(NATIVE_ITER, it, b.kernel_base-1+b.kernels.len().to_u32(), tmp)
     b.kernels.push(k)

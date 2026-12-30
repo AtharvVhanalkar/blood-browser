@@ -49,7 +49,10 @@ priv struct Kernel {
     key_bits: u64 = 0
     closure: bool = false
     require_object: bool = false
-    ops: [u32; 20] = [0; 20]
+    append: bool = false
+    stream: bool = false
+    feedback: Feedback = Feedback {}
+    ops: [u32; 56] = [0; 56]
     length: u32 = 0
 }
 
@@ -146,6 +149,14 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
                 if a < scratch || a >= 128 { return false }
                 i += 1
             }
+            regs[a] = 2
+            continue
+        }
+        if k.callback == 0 && op == INVOKE && i < code.len() && x == RAW_ELEMENT &&
+            k.field == NIL && !read_element && k.calls == 0 {
+            k.projection = true
+            k.field = first_site + c
+            k.calls = 1
             regs[a] = 2
             continue
         }
@@ -260,10 +271,32 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
     k.length != 0 && (k.array == NIL || read_element || k.field != NIL)
 }
 
+/// A short straight-line initializer may already rule out numeric
+/// speculation. Only a profitability filter; an unknown stays eligible.
+priv fn nonnumeric_initial(b: Builder, stop: u32, acc: u32) -> bool {
+    if stop > 32 { return false }
+    let reject = false
+    for pc in 0u32..stop {
+        let w = b.code[pc]
+        let op = w & 255
+        if !(op is ARG | LOAD | MOV | SCOPED) { return false }
+        if (w >> 8) & 255 != acc { continue }
+        reject = false
+        if op == LOAD {
+            let at = w >> 16
+            if at >= b.const_base && at-b.const_base < b.values.len() {
+                let v = b.values[at-b.const_base]
+                reject = !v.is_number()
+            }
+        }
+    }
+    reject
+}
+
 priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scratch: u32) {
     if b.kernel_base + b.kernels.len().to_u32() > 1024 || scratch >= 128 { return }
     let i = start - b.origin
-    if end == NIL || end < i+2 || end > i+5 || end+2 >= b.code.len() || b.code.len() - (end+2).to_u64() > 48 { return }
+    if end == NIL || end < i+2 || end > i+5 || end+2 >= b.code.len() || b.code.len() - (end+2).to_u64() > 160 { return }
     let n = u.tree.nodes[step]
     if !(n.op is .Update) { return }
     let r = mutable_local(b, u, u.tree.nodes[n.a])
@@ -306,13 +339,22 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     let acc = (last >> 8) & 255
     if acc < 5 || acc >= scratch || acc == r || acc == limit || r == limit { return }
     let k = Kernel { counter:r, acc, limit, length_site, descending:dec, inclusive:rel == 17 || rel == 19 }
-    if !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) {
+    if b.code.len()-(end+2).to_u64() > 48 || !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) {
         if rel == 16 {
-            let scan = Kernel { counter:r, acc, limit, length_site }
+            let scan = Kernel { heat:1, counter:r, acc, limit, length_site, test_pc:start, exit_slot:b.origin+end, sum:true }
             if plan_mask(b, end+2, mut scan, scratch) {
                 b.emit(NATIVE_MASK, r, b.kernel_base-1+b.kernels.len().to_u32(), 0)
                 b.kernels.push(scan)
+            } else if !dec && length_site != NIL {
+                plan_flow(mut b,end+2,Kernel { counter:r, acc, limit, length_site, test_pc:start, exit_slot:b.origin+end },scratch)
             }
+        }
+        return
+    }
+    if nonnumeric_initial(b, i, acc) {
+        if plan_append(mut k) {
+            k.append = true
+            enter_body(mut b,end+2,k)
         }
         return
     }
@@ -345,7 +387,9 @@ priv fn enter_body(mut b: Builder, at: u32, k: Kernel) {
     }
     b.emit(NATIVE_LOOP, k.counter, b.kernel_base - 1 + b.kernels.len().to_u32(), body.len().to_u32())
     b.code.append_move(move body)
-    b.kernels.push(k)
+    let kk = k
+    if kk.factor { kk.heat = 1 }
+    b.kernels.push(kk)
 }
 
 @inline
@@ -403,8 +447,10 @@ priv fn projected_slot(rt: Runtime, x: Value, k: Kernel) -> u32 {
             info.expression.right != 0 || rt.top.to_u64()+info.regs.to_u64() > rt.max_stack { return 0 }
         return env_slot(rt, rt.hidden(x,1).ix(), 0)
     }
+    if k.projection && k.callee == NIL { return method_field_slot(rt, x, k.field) }
     if k.require_object && rt.class_of(x) != CLASS_OBJECT { return 0 }
     let slot = element_slot(rt, x, k.field)
+    if slot == 0 && k.child == NIL && !k.projection { return accessor_field_slot(rt, x, k.field) }
     if slot == 0 || k.child == NIL { return slot }
     element_slot(rt, rt.val(slot), k.child)
 }
@@ -470,9 +516,11 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw } {
     if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return false }
     let k = rt.kernels[id]
+    if k.append { return append_chunk(mut rt,frame,k) }
+    if k.stream { return fold_flow(mut rt,frame,id,k)? }
     if k.destination != NIL { return transfer_chunk(mut rt, frame, k) }
     if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { rt.kernels[id].heat = 128; return false }
-    if k.calls != 0 && !k.factor && !k.closure {
+    if k.calls != 0 && !k.factor && !k.closure && k.callee != NIL {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
         if k.forwarded != NIL && !forwarded_leaf(rt,f,k.forwarded) { rt.kernels[id].heat = 128; return false }
         if k.projection {
@@ -506,7 +554,7 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
     let left = index.as_int().to_i64()
     let right = bound.as_int().to_i64()
     let distance = (if k.descending { left-right } else { right-left }) + (if k.inclusive { 1 } else { 0 })
-    if distance < (if k.sum { 6 } else { 96 }) { rt.kernels[id].heat = 32; return false }
+    if distance < (if k.sum || k.factor { 2 } else { 96 }) { rt.kernels[id].heat = if k.factor { 1 } else { 32 }; return false }
     let n = std.num.min(distance, jsjit.BATCH.to_i64()).to_u32()
     let step: i32 = if k.descending { -1 } else { 1 }
     if rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return false }
@@ -530,8 +578,25 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
     let charges = k.calls+1
     if k.factor {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
-        let shape = factor_reduction(mut rt, frame, f)
-        if shape.turns == 0 { rt.kernels[id].heat = 256; return false }
+        let nonneg = false
+        for oi in 0u32..k.length {
+            let ow = k.ops[oi]
+            if (ow & 255) == 3 && (ow >> 16) == 9 {
+                let asrc = (ow >> 8) & 255
+                if asrc == 1 && !k.descending && index.as_int() >= 0 { nonneg = true }
+                else if asrc >= 11 && asrc < 11 + oi && (k.ops[asrc - 11] & 255) == 9 && (k.ops[asrc - 11] >> 16) >= 128 { nonneg = true }
+                break
+            }
+        }
+        let shape = factor_reduction(mut rt, frame, f, EMPTY, nonneg)
+        if shape.turns == 0 {
+            let nest_n = std.num.min(distance, 32768i64).to_u32()
+            if nested_flow(mut rt, frame, id, k, f, index.as_int(), nest_n, acc)? { return true }
+            let dse_n = std.num.min(distance, 65536i64).to_u32()
+            if execute_dse_outer(mut rt, frame, k, f, index.as_int(), dse_n, acc)? { return true }
+            rt.kernels[id].heat = 256
+            return false
+        }
         turns = shape.turns
         charges += shape.cost
         rt.packet[9] = shape.slope.to_u32().to_u64()
@@ -574,6 +639,13 @@ priv fn execute_kernel(mut rt: Runtime, id: u32, n: u32, mode: u32) -> bool fail
         }
     }
     let fresh = !k.ticket.ready(port)
+    if !fresh && (mode == 4 && k.feedback.end != 0 && n <= 512 || mode == 5 && n <= SHORT_OUTPUT) {
+        let until = rt.deadline_ns
+        if fold_columns(mut rt.packet,k,n,until,mode == 5) {
+            rt.host.jit_stats.folded += n.to_u64()
+            return true
+        }
+    }
     let started = if fresh { std.perf.now_ns() } else { 0 }
     let ok = jsjit.execute(port, mut k.ticket, k.ops[..k.length.to_u64()], mode, mut rt.packet, n, rt.deadline_ns)
     rt.kernels[id].ticket = k.ticket
@@ -612,18 +684,25 @@ priv fn execute_kernel(mut rt: Runtime, id: u32, n: u32, mode: u32) -> bool fail
 }
 
 priv fn pay_backedges(mut rt: Runtime, n: u32) fails { Throw } {
-    // Commit barrier. Charge every skipped backedge, including all
-    // normal safepoints and polls. The speculative data are integers,
-    // never roots; live input arrays stay in their frame/environment.
-    let rest = n.to_i32()
-    while rest >= rt.fuel {
-        rest -= rt.fuel
+    pay_backedges_u64(mut rt, n.to_u64())?
+}
+
+priv fn pay_backedges_u64(mut rt: Runtime, n: u64) fails { Throw } {
+    // Commit barrier. Charge skipped backedges with an immediate safepoint + clock/heap poll
+    // without looping thousands of redundant clock_gettime syscalls on large folded batches.
+    let fuel = std.num.max(0i64, rt.fuel.to_i64()).to_u64()
+    if n >= fuel {
+        let over = n - fuel
         rt.fuel = 0
         rt.safepoint()
-        rt.poll()?
+        rt.poll(true)?
         rt.refuel()
+        if rt.fuel > 0 {
+            rt.fuel -= (over % rt.fuel.to_u64()).to_i32()
+        }
+        return
     }
-    rt.fuel -= rest
+    rt.fuel -= n.to_i32()
 }
 
 /// Match every instruction up through return. The captured cell has

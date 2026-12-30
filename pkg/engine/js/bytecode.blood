@@ -15,6 +15,10 @@ priv const JDEF: u32 = 29
 priv const GET: u32 = 30
 priv const PUT: u32 = 31
 priv const INDEX: u32 = 32
+/// A wide INDEX, not a new opcode. Only a value read of an immediately
+/// preceding call's private temporary may elide the array. In particular
+/// place() for method receivers and assignment targets may not do this.
+priv const PRIVATE_INDEX: u32 = INDEX | 128 | (1 << 8)
 priv const SETINDEX: u32 = 33
 priv const DEL: u32 = 34
 priv const OBJECT: u32 = 35
@@ -279,6 +283,7 @@ priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key) {
 
 // Opcodes 96..110 and 120..122 belong to modules and suspension.
 struct Builder {
+    previous_link: u32 = NIL
     kernel_base: u32 = 0
     kernels: Vec<Kernel> = []
     ctor: bool
@@ -465,13 +470,13 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     keep_facts(mut rt, number, ast)
     if info.ctor { rt.funcs[number].slots = b.this_names.len().to_u8() }
     if move again is .Some(undo) { js.parse.forget(mut rt.units[info.unit].tree, move undo) }
-    if ast.simple_params && !ast.is_async && !ast.is_generator && (ast.kind is .Normal | .Arrow | .Method) {
+    if ast.simple_params && !ast.is_async && !ast.is_generator && (ast.kind is .Normal | .Arrow | .Method | .Getter) {
         rt.funcs[number].leaf = numeric_leaf(b.code, b.values, b.const_base)
         let prefix: u32 = 0
         while prefix < 8 && prefix < b.code.len() &&
             b.code[prefix] == (ARG | ((prefix + 5) << 8) | (prefix << 16)) { prefix += 1 }
         rt.funcs[number].prefix = prefix.to_u8()
-        if b.kernels.len() == 1 && b.kernels[0].sum && !b.script && !b.resumable {
+        if b.kernels.len() == 1 && (b.kernels[0].sum || b.kernels[0].stream) && !b.script && !b.resumable {
             rt.funcs[number].reduction = b.kernel_base.to_u16()
         }
         if rt.funcs[number].leaf == 0 {
@@ -1066,7 +1071,14 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
         }
         .Member | .Index | .Private => {
             let p = direct_place(mut b, u, id)
-            read_place(mut b, u, p, dst)
+            if b.kernel_base != 0 && n.op is .Index && p.op == INDEX &&
+                n.flags & js.ast.F_OPTIONAL == 0 && u.tree.nodes[n.a].op is .Call &&
+                u.tree.nodes[n.b].op is .Num && p.base == saved && p.key == saved+1 {
+                b.code.push(PRIVATE_INDEX)
+                b.code.push(dst)
+                b.code.push(p.base)
+                b.code.push(p.key)
+            } else { read_place(mut b, u, p, dst) }
         }
         .Chain => {
             let start = b.optional.len()
@@ -1189,7 +1201,16 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
             b.emit(INVOKE, dst, receiver, key)
             return
         }
-        b.emit(GET, f, this, key)
+        if b.kernel_base != 0 && !b.resumable && !b.script &&
+            n.op is .Call && n.flags & js.ast.F_OPTIONAL == 0 && u.tree.nodes[callee.a].op is .Call &&
+            u.tree.list(n.b).len() == 1 && u.tree.nodes[u.tree.list(n.b)[0]].op is .Arrow {
+            // Do not charge a kernel plan or widen the property read
+            // for callbacks that cannot meet the unary flow contract.
+            let fn_info = u.tree.funcs[u.tree.nodes[u.tree.list(n.b)[0]].a]
+            if fn_info.arity == 1 && fn_info.simple_params && !fn_info.is_async && !fn_info.is_generator {
+                link_transform(mut b,f,this,key)
+            } else { b.emit(GET,f,this,key) }
+        } else { b.emit(GET, f, this, key) }
     } else if (callee.op is .Member | .Index | .Private) || (callee.op is .Ident && u.tree.refs[callee.b].dynamic) {
         let p = place(mut b, u, n.a)
         read_place(mut b, u, p, f)
