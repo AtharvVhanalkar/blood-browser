@@ -154,14 +154,14 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
     if rt.fuel < 6 || rt.gc_stress || rt.terminated ||
         rt.out_of_memory || rt.host.jit.is_none() || rt.host.tools.recording_coverage ||
         rt.live_bytes+rt.debt > rt.heap_limit { return }
-    let k = rt.kernels[id]
+    let k = kernel(rt, id)
     let plan = k.predicate
     if plan.regex != NIL && (rt.gc_due || rt.full_due) { return }
     let index = rt.stack[frame.base+k.counter]
     let acc = rt.stack[frame.base+k.acc]
     let array = kernel_input(rt,frame,plan.source)
     if !acc.is_int() || !index.is_int() || index.as_int() < 0 || rt.class_of(array) != CLASS_ARRAY {
-        rt.kernels[id].heat = 128
+        set_kernel_heat(mut rt, id, 128)
         return
     }
     let limit = kernel_input(rt,frame,k.limit)
@@ -176,7 +176,7 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
         if n < 3 { return }
         let sums: [i64; 11] = [0; 11]
         let r = eval_mask_scan(mut rt, frame, k, array, first, n, mut sums)
-        if r.0 < 0 { rt.kernels[id].heat = 128; return }
+        if r.0 < 0 { set_kernel_heat(mut rt, id, 128); return }
         let count = r.0
         for i in 0u32..k.count {
             if i + 3 == k.array { continue }
@@ -187,8 +187,8 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
         rt.stack[frame.base + k.acc] = total_sum(k, sums, count, acc.as_int().to_i64())
         rt.stack[frame.base + k.counter] = Value.int((index.ix() + n).to_i32())
         rt.fuel -= (n * r.1).to_i32()
-        rt.host.jit_stats.folded += n.to_u64()
-        rt.host.jit_stats.fused += n.to_u64()
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64())
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FUSED, n.to_u64())
         return
     }
     let cost = 1u32
@@ -196,7 +196,7 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
     let fold = 0u8
     if plan.method != NIL {
         if rt.depth >= rt.max_depth || (rt.recursion_guard && rt.depth >= rt.native_limit) ||
-            string_intrinsic(rt,plan.method) != (if plan.slice_end == NIL { Q_STARTS } else { Q_SLICE }) { rt.kernels[id].heat = 128; return }
+            string_intrinsic(rt,plan.method) != (if plan.slice_end == NIL { Q_STARTS } else { Q_SLICE }) { set_kernel_heat(mut rt, id, 128); return }
         needle = kernel_input(rt,frame,plan.argument)
         if !needle.is_string() || rt.heap[needle.ix()] & (HF_WIDE|HF_ROPE) != 0 { return }
         if plan.slice_end != NIL &&
@@ -211,7 +211,7 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
     let n = std.num.min(limit.ix()-first,(rt.fuel.to_u32()-1)/cost)
     if n < 2 { return }
     let list = rt.elems(array.ix())
-    if first+n > rt.list_cap(list) { rt.kernels[id].heat = 128; return }
+    if first+n > rt.list_cap(list) { set_kernel_heat(mut rt, id, 128); return }
     let sums:[i64;11] = [0;11]
     let count = 0i64
     let packed = plan.method != NIL && k.array == NIL && rt.str_len(needle) <= 8
@@ -220,12 +220,12 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
         let begin = (list+first+1).to_u64()
         let at = first.to_i64()
         for bits in rt.heap[begin..begin+n.to_u64()] {
-            if bits >> 48 != TAG_STRING { rt.kernels[id].heat = 128; return }
+            if bits >> 48 != TAG_STRING { set_kernel_heat(mut rt, id, 128); return }
             let cell = bits.to_u32()
             let header = rt.heap[cell]
             let size = header.to_u32().to_u64()
             if header & (HF_WIDE | HF_ROPE) != 0 || size < 8 || size > 128 {
-                rt.kernels[id].heat = 128
+                set_kernel_heat(mut rt, id, 128)
                 return
             }
             let start = rt.heap[cell+1].to_u32().to_u64()
@@ -284,7 +284,7 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
                     if p == 0 { return }
                     rt.val(p)
                 }
-                if !keep.is_bool() { rt.kernels[id].heat = 128; return }
+                if !keep.is_bool() { set_kernel_heat(mut rt, id, 128); return }
                 if keep != TRUE { continue }
                 count += 1
                 sums[1] += i.to_i64()
@@ -309,8 +309,8 @@ priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
     rt.stack[frame.base+k.acc] = total_sum(k,sums,count,acc.as_int().to_i64())
     rt.stack[frame.base+k.counter] = Value.int((index.ix()+n).to_i32())
     rt.fuel -= (n*cost).to_i32()
-    rt.host.jit_stats.folded += n.to_u64()
-    if plan.method != NIL { rt.host.jit_stats.fused += n.to_u64() }
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64())
+    if plan.method != NIL { jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FUSED, n.to_u64()) }
 }
 
 /// Match one word with case bits ignored only at ASCII letters of

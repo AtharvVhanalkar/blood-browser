@@ -113,8 +113,8 @@ priv fn consume_flow(rt: Runtime, frame: Frame, k: Kernel) -> Kernel {
         rt.code[pc+9] != (RARE | 128 | (NATIVE_LOOP<<8)) { return Kernel {} }
     // A non-matching suffix can put operand words here. Check even
     // this speculative plan index before reading its instruction proof.
-    if rt.code[pc+11] >= rt.kernels.len() { return Kernel {} }
-    let body = rt.kernels[rt.code[pc+11]]
+    if rt.code[pc+11].to_u64() >= kernel_count(rt) { return Kernel {} }
+    let body = kernel(rt, rt.code[pc+11])
     if body.test_pc != pc+3 || body.stream || body.destination != NIL || body.descending || body.inclusive ||
         body.length_site == NIL || rt.sites[body.length_site].key != js.sym.LENGTH || body.limit != k.acc ||
         body.field != NIL || body.dynamic != NIL || body.calls != 0 || body.array != 3 ||
@@ -174,10 +174,10 @@ priv fn transform_chain(mut rt: Runtime, frame: Frame, at: u32, dst: u32, pc: u3
     let id = rt.code[pc]>>16
     if id == 0 || rt.host.jit.is_none() { return 0 }
     id -= 1
-    let heat = rt.kernels[id].heat
+    let heat = kernel_heat(rt, id)
     if heat != 0 {
-        if heat != NIL { rt.kernels[id].heat -= 1 }
-        else if rt.host.jit is .Some(port) && !rt.kernels[id].ticket.current(port) { rt.kernels[id].heat = 3 }
+        if heat != NIL { set_kernel_heat(mut rt, id, heat - 1) }
+        else if rt.host.jit is .Some(port) && !jsjit.slot_current(port, kernel_owner(rt, id)) { set_kernel_heat(mut rt, id, 3) }
         return 0
     }
     let owner = rt.funcs[frame.func]
@@ -196,12 +196,12 @@ priv fn transform_chain(mut rt: Runtime, frame: Frame, at: u32, dst: u32, pc: u3
     if n < 32 || n > jsjit.BATCH || n > rt.list_cap(list) ||
         rt.live_bytes+rt.debt+131072 > rt.heap_limit { return 0 }
     let f = rt.hidden(cb,0).ix()
-    if rt.kernels[id].length == 0 {
+    if kernel_len(rt, id) == 0 {
         let plan = transform_plan(rt,frame,pc,f,dst,method)
-        if plan.length == 0 { rt.kernels[id].heat = 64; return 0 }
-        rt.kernels[id] = plan
+        if plan.length == 0 { set_kernel_heat(mut rt, id, 64); return 0 }
+        set_kernel(mut rt, id, plan)
     }
-    let k = rt.kernels[id]
+    let k = kernel(rt, id)
     if k.guard != f || k.method != method.to_u32() || k.test_pc != pc { return 0 }
     let site_at = pc
     for j in 1u32..k.calls {

@@ -72,17 +72,17 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
     if handle == 0 || rt.units[rt.funcs[number].unit].realm != rt.realm ||
         (map && !receiver.is_undefined()) || rt.top.to_u64()+rt.funcs[number].regs.to_u64()+6 > rt.max_stack { return EMPTY }
     let id = handle.to_u32()-1
-    let k = rt.kernels[id]
+    let k = kernel(rt, id)
     if k.filter != filter || k.callback != (if map { 1 } else { 2 }) { return EMPTY }
     let .Some(port) = rt.host.jit else { return EMPTY }
     if k.heat == NIL {
-        if k.ticket.current(port) { return EMPTY }
-        rt.kernels[id].heat = 0
+        if jsjit.slot_current(port, k.owner_id) { return EMPTY }
+        set_kernel_heat(mut rt, id, 0)
     } else if k.heat != 0 {
-        rt.kernels[id].heat = k.heat.saturating_sub(n)
+        set_kernel_heat(mut rt, id, k.heat.saturating_sub(n))
         return EMPTY
     }
-    let ready = k.ticket.ready(port)
+    let ready = jsjit.slot_ready(port, k.owner_id, k.slot)
     let list = rt.elems(array.ix())
     if n > rt.list_cap(list) { return EMPTY }
     let start = list.to_u64()+1
@@ -112,7 +112,7 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
         sums[2] = sum_words(rt.heap[start..start+n.to_u64()])
         if sums[2] == std.i64.MAX || !pay_callbacks(mut rt,n)? { return EMPTY }
         record_hit(mut rt, number)
-        rt.host.jit_stats.folded += n.to_u64()
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64())
         return total_sum(k, sums, n.to_i64(), receiver.as_int().to_i64())
     }
     let local = false
@@ -161,7 +161,7 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
     }
     if !pay_callbacks(mut rt, n)? { return EMPTY }
     record_hit(mut rt, number)
-    if local { rt.host.jit_stats.folded += n.to_u64() }
+    if local { jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64()) }
     if !map { return Value.int(rt.packet[0].to_i32()) }
     let count = n
     if filter {
@@ -268,7 +268,7 @@ priv fn plan_update(mut b: Builder) -> u16 {
 priv fn update_prefix(mut rt: Runtime, f: Value, array: Value, n: u32, item: u32) -> u32 fails { Throw } {
     let number = rt.hidden(f, 0).ix()
     let info = rt.funcs[number]
-    let k = rt.kernels[info.batch.to_u32()-1]
+    let k = kernel(rt, info.batch.to_u32()-1)
     if k.update == NIL || rt.units[info.unit].realm != rt.realm ||
         rt.no_gc != rt.entry.level+1 || rt.depth == 0 || rt.depth >= rt.max_depth ||
         rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit ||
@@ -324,7 +324,7 @@ priv fn update_prefix(mut rt: Runtime, f: Value, array: Value, n: u32, item: u32
             // Match call_rooted's open boundary at that last tick.
             rt.fuel -= (take*8-4).to_i32()
             rt.heap[target] = Value.num(value.to_f64()).bits
-            rt.host.jit_stats.folded += take.to_u64()
+            jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, take.to_u64())
             done += take
             rt.no_gc -= 1
             defer { rt.no_gc += 1 }

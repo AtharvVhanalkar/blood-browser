@@ -30,31 +30,31 @@ priv fn advance_values(mut rt: Runtime, frame: Frame, id: u32, iterator: u32, tm
         rt.out_of_memory || rt.host.jit.is_none() { return }
     let state = rt.stack[frame.base+iterator]
     if !state.is_object() || rt.hidden(state,3) != FALSE || rt.hidden(state,2) != rt.proto(F_ARRAY_ITERATOR_NEXT) {
-        rt.kernels[id].heat = 128
+        set_kernel_heat(mut rt, id, 128)
         return
     }
     let it = rt.hidden(state,1)
     if !rt.is_state(it, STATE_ARRAY_ITERATOR) || rt.hidden(it,3).bits != 3 { return }
     let array = rt.hidden(it,1)
     let index = rt.hidden(it,2)
-    if rt.class_of(array) != CLASS_ARRAY || !index.is_int() { rt.kernels[id].heat = 128; return }
+    if rt.class_of(array) != CLASS_ARRAY || !index.is_int() { set_kernel_heat(mut rt, id, 128); return }
     let i = index.ix()
     let list = rt.elems(array.ix())
     let limit = std.num.min(rt.list_cap(list),rt.array_len(array.ix()))
     if i >= limit || limit-i < 6 { return }
     let n = std.num.min(limit-i,rt.fuel.to_u32()-1)
     let at = list.to_u64()+1+i.to_u64()
-    let k = rt.kernels[id]
+    let k = kernel(rt, id)
     let acc = rt.stack[frame.base+k.acc]
-    if !acc.is_int() { rt.kernels[id].heat = 128; return }
+    if !acc.is_int() { set_kernel_heat(mut rt, id, 128); return }
     let sums:[i64;11] = [0;11]
     for j in 0u32..k.count {
         let v = kernel_input(rt,frame,k.inputs[j])
-        if !v.is_int() { rt.kernels[id].heat = 128; return }
+        if !v.is_int() { set_kernel_heat(mut rt, id, 128); return }
         sums[3+j] = v.as_int().to_i64()*n.to_i64()
     }
     sums[2] = sum_words(rt.heap[at..at+n.to_u64()])
-    if sums[2] == std.i64.MAX { rt.kernels[id].heat = 128; return }
+    if sums[2] == std.i64.MAX { set_kernel_heat(mut rt, id, 128); return }
     let result = total_sum(k,sums,n.to_i64(),acc.as_int().to_i64())
     let last = rt.list_get(list,i+n-1)
     rt.fuel -= n.to_i32()
@@ -62,7 +62,7 @@ priv fn advance_values(mut rt: Runtime, frame: Frame, id: u32, iterator: u32, tm
     rt.stack[frame.base+tmp] = last
     rt.stack[frame.base+k.counter] = last
     rt.stack[frame.base+k.acc] = result
-    rt.host.jit_stats.folded += n.to_u64()
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64())
 }
 
 /// Checked, existing-slot stores only. Symbolic values: 1 = induction
@@ -163,6 +163,6 @@ priv fn transfer_chunk(mut rt: Runtime, frame: Frame, k: Kernel) -> bool {
     }
     rt.stack[frame.base+k.counter] = Value.int((first+n-1).to_i32())
     rt.fuel -= (n-1).to_i32()
-    rt.host.jit_stats.folded += n.to_u64()
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64())
     true
 }

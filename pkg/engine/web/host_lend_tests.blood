@@ -44,8 +44,8 @@ test "document swaps keep the native mailbox and counters on the live page" {
     defer jobs.release()
     defer back.release()
     a.attach_jit(.Some(move port))
-    a.jit_stats.iterations = 29
+    jsjit.stat_add(mut a.jit_stats, jsjit.STAT_ITERATIONS, 29)
     switch_host(mut a, mut b)
     assert a.jit.is_some() && b.jit.is_none()
-    assert a.jit_stats.iterations == 29 && b.jit_stats.iterations == 0
+    assert jsjit.stat_iterations(a.jit_stats) == 29 && jsjit.stat_iterations(b.jit_stats) == 0
 }

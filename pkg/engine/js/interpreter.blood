@@ -547,23 +547,25 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
             }
             RARE => {
                 if (ins >> 8) & 255 == NATIVE_ITER {
-                    if rt.kernels[b].heat == 0 { advance_values(mut rt, frame, b, a, c) }
-                    else { rt.kernels[b].heat -= 1 }
+                    let heat = kernel_heat(rt, b)
+                    if heat == 0 { advance_values(mut rt, frame, b, a, c) }
+                    else { set_kernel_heat(mut rt, b, heat - 1) }
                     continue
                 }
                 if (ins >> 8) & 255 == NATIVE_MASK {
-                    if rt.kernels[b].heat == 0 { advance_mask(mut rt, frame, b) }
-                    else { rt.kernels[b].heat -= 1 }
+                    let heat = kernel_heat(rt, b)
+                    if heat == 0 { advance_mask(mut rt, frame, b) }
+                    else { set_kernel_heat(mut rt, b, heat - 1) }
                     continue
                 }
                 if (ins >> 8) & 255 == NATIVE_LOOP {
-                    let heat = rt.kernels[b].heat
+                    let heat = kernel_heat(rt, b)
                     if heat == 0 {
                         rt.frames[fi].pc = pc
                         if run_loop(mut rt, frame, b)? { pc += c }
-                    } else if heat != NIL { rt.kernels[b].heat = heat - 1 }
-                    else if rt.host.jit is .Some(port) && !rt.kernels[b].ticket.current(port) {
-                        rt.kernels[b].heat = 64
+                    } else if heat != NIL { set_kernel_heat(mut rt, b, heat - 1) }
+                    else if rt.host.jit is .Some(port) && !jsjit.slot_current(port, kernel_owner(rt, b)) {
+                        set_kernel_heat(mut rt, b, 64)
                     }
                     continue
                 }
@@ -901,7 +903,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         let folded = factor_reduction(mut rt,frame,f,arg)
                         if !folded.answer.is_empty() {
                             pay_backedges(mut rt,folded.cost)?
-                            rt.host.jit_stats.folded += folded.turns.to_u64()
+                            jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, folded.turns.to_u64())
                             rt.stack[dst] = folded.answer
                             continue
                         }
@@ -974,7 +976,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                                 pay_projection(mut rt, src, size)?
                                 if sum.items != 0 { pay_backedges(mut rt, sum.items)? }
                                 if rt.host.o.timings { rt.host.clock.add("js elided arrays #n", 1) }
-                                rt.host.jit_stats.folded += size.to_u64()+sum.items.to_u64()
+                                jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, size.to_u64()+sum.items.to_u64())
                                 rt.stack[sum.dst] = Value.num(sum.value.to_f64())
                                 rt.ret = UNDEFINED
                                 pc = sum.target

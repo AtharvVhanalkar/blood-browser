@@ -26,14 +26,14 @@ test "loop tier reloads captures across collection and respects stop and deadlin
                     a(8192)
                     """, "one")?
                 assert sum == js.Value.int(33550336)
-                let before = page.host.jit_stats.iterations
-                assert before > 0 || page.host.jit_stats.refused != 0
+                let before = jsjit.stat_iterations(page.host.jit_stats)
+                assert before > 0 || jsjit.stat_refused(page.host.jit_stats) != 0
                 page.collect()
                 assert page.eval_script("b(257)", "another")? == js.Value.int(32907)
                 page.gc_stress = true
-                let after = page.host.jit_stats.iterations
+                let after = jsjit.stat_iterations(page.host.jit_stats)
                 assert page.eval_script("a(257)", "gc")? == js.Value.int(32903)
-                assert page.host.jit_stats.iterations == after
+                assert jsjit.stat_iterations(page.host.jit_stats) == after
                 page.gc_stress = false
                 page.set_deadline(std.perf.now_ns() + 10000000)
                 assert (try page.eval_script("a(2147483647)", "timeout")).is_err()
@@ -86,13 +86,13 @@ test "transform chains reload the active capture and stop on the original tick b
                     f(2)
                     """, "transform")?
                 assert v == js.Value.int(1)
-                assert page.host.jit_stats.iterations > 0 || page.host.jit_stats.refused != 0
+                assert jsjit.stat_iterations(page.host.jit_stats) > 0 || jsjit.stat_refused(page.host.jit_stats) != 0
                 page.collect()
                 assert page.eval_script("g(3)", "different")? == js.Value.int(12)
                 page.gc_stress = true
-                let before = page.host.jit_stats.iterations
+                let before = jsjit.stat_iterations(page.host.jit_stats)
                 assert page.eval_script("f(10)", "forced")? == js.Value.int(3)
-                assert page.host.jit_stats.iterations == before
+                assert jsjit.stat_iterations(page.host.jit_stats) == before
                 page.gc_stress = false
                 page.set_deadline(std.perf.now_ns() + 10000000)
                 assert (try page.eval_script("for(;;) g(4)", "interrupted")).is_err()

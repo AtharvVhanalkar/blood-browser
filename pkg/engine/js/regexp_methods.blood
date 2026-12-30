@@ -389,10 +389,15 @@ priv fn rx_replace_fast_plain(mut rt: Runtime, o: Value, text: Value, rep: Value
     let start_pos: u64 = 0
     if global {
         rt.set_val(li_slot, Value.int(0))
-    } else if rt.regexp_cache.programs[slot].program.flags.sticky {
+    } else {
+        // RegExpBuiltinExec always performs ToLength(Get(R, "lastIndex")), even when neither
+        // global nor sticky is set. Fall back whenever lastIndex is not a plain non-negative int
+        // so user valueOf/toString conversions still run.
         let lv = rt.val(li_slot)
         if !lv.is_int() || lv.as_int() < 0 { return EMPTY }
-        start_pos = lv.ix().to_u64()
+        if rt.regexp_cache.programs[slot].program.flags.sticky {
+            start_pos = lv.ix().to_u64()
+        }
     }
     let sticky = rt.regexp_cache.programs[slot].program.flags.sticky
     let c = rt.chars(text)

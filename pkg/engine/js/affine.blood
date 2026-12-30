@@ -52,7 +52,7 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Val
         info.regs > 64 || rt.top.to_u64()+info.regs.to_u64() > std.num.min(rt.max_stack.to_u64(), rt.stack.len()) {
         return factor_extra(mut rt, caller, f, argument, nonneg_arg)
     }
-    let k = rt.kernels[info.reduction.to_u32()-1]
+    let k = kernel(rt, info.reduction.to_u32()-1)
     if !argument.is_empty() && (k.heat != 0 || !argument.is_int()) { return Factor {} }
     if !k.sum || k.factor || k.callback != 0 || k.xor_input != NIL || k.predicate.source != NIL || k.length > 8 ||
         k.limit == 5 || k.acc == 5 || k.counter == 5 || k.length_site != NIL {

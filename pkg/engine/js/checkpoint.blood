@@ -24,11 +24,11 @@ pub fn copy_checkpoint(move source: Runtime, move h: web.Host, mut originals: Ve
     rt.code = source.code.clone()
     // Plans are pure descriptions. Never copy a native slot into a new heap.
     rt.kernels = source.kernels.clone()
+    clear_kernel_slots(mut rt)
     // Keep an independent mailbox buffer to match the copied heap charge.
     // These are scratch words, not roots. Never retain old lane data.
     rt.packet = source.packet.clone()
     for i in 0..rt.packet.len() { rt.packet[i] = 0 }
-    for k in mut rt.kernels { k.ticket = jsjit.Ticket.new() }
     rt.call_positions = source.call_positions.clone()
     rt.sites = source.sites.clone()
     rt.handlers = source.handlers.clone()

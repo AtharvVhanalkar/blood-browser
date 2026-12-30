@@ -115,6 +115,6 @@ priv fn predicate_value(mut rt: Runtime, plan: Predicate, f: Value, value: Value
     } }
     rt.fuel -= fuel
     record_hit(mut rt, plan.number)
-    rt.host.jit_stats.fused += 1
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FUSED, 1)
     Value.bool(hit)
 }

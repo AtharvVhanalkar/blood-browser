@@ -810,7 +810,7 @@ priv fn single_dse_call(mut rt: Runtime, info: Func, env: Value, arg: i32) -> Fa
     Factor { answer: Value.num(ans.to_f64()), turns: plan.n * 2, cost: plan.n * 2 }
 }
 
-/// Evaluate one outer SSA step (`out_ops[0..on]`) with `acc`, `idx`, `inner_res`, and `rt.packet[3..9]`.
+/// Evaluate one outer SSA step (`out_ops[0..on]`) with `acc`, `idx`, `inner_res`, and `rt.packet[21..23]`.
 @inline(never)
 @overflow(wrap)
 priv fn eval_outer_step(rt: Runtime, out_ops: [u32; 8], on: u32, acc: i32, idx: i32, inner_res: i32, mut tmp: [i64; 8]) -> (bool, i32) {
@@ -821,9 +821,11 @@ priv fn eval_outer_step(rt: Runtime, out_ops: [u32; 8], on: u32, acc: i32, idx: 
         let xs = (w >> 8) & 255
         let ys = (w >> 16) & 255
         let x: i64 = if xs == 0 { cur } else if xs == 1 { idx.to_i64() } else if xs == 2 { inner_res.to_i64() }
-            else if xs >= 128 { (xs - 128).to_i64() } else if xs >= 11 { tmp[xs - 11] } else { rt.packet[xs].to_i32().to_i64() }
+            else if xs >= 128 { (xs - 128).to_i64() } else if xs >= 11 { if xs - 11 >= i { return (false, 0) }; tmp[xs - 11] }
+            else if xs >= 3 && xs <= 5 { rt.packet[(18 + xs).to_u64()].to_i32().to_i64() } else { return (false, 0) }
         let y: i64 = if ys == 0 { cur } else if ys == 1 { idx.to_i64() } else if ys == 2 { inner_res.to_i64() }
-            else if ys >= 128 { (ys - 128).to_i64() } else if ys >= 11 { tmp[ys - 11] } else { rt.packet[ys].to_i32().to_i64() }
+            else if ys >= 128 { (ys - 128).to_i64() } else if ys >= 11 { if ys - 11 >= i { return (false, 0) }; tmp[ys - 11] }
+            else if ys >= 3 && ys <= 5 { rt.packet[(18 + ys).to_u64()].to_i32().to_i64() } else { return (false, 0) }
         let r: i64 = match op {
             0 => { let s = x + y; if s < -4_503_599_627_370_496 || s > 4_503_599_627_370_496 { return (false, 0) }; s }
             1 => { let s = x - y; if s < -4_503_599_627_370_496 || s > 4_503_599_627_370_496 { return (false, 0) }; s }
@@ -873,9 +875,11 @@ priv fn eval_outer_arg(rt: Runtime, out_ops: [u32; 8], call_at: u32, arg_src: u3
         let xs = (w >> 8) & 255
         let ys = (w >> 16) & 255
         let x: i64 = if xs == 0 { acc.to_i64() } else if xs == 1 { idx.to_i64() }
-            else if xs >= 128 { (xs - 128).to_i64() } else if xs >= 11 { tmp[xs - 11] } else { rt.packet[xs].to_i32().to_i64() }
+            else if xs >= 128 { (xs - 128).to_i64() } else if xs >= 11 { if xs - 11 >= i { return (false, 0) }; tmp[xs - 11] }
+            else if xs >= 3 && xs <= 5 { rt.packet[(18 + xs).to_u64()].to_i32().to_i64() } else { return (false, 0) }
         let y: i64 = if ys == 0 { acc.to_i64() } else if ys == 1 { idx.to_i64() }
-            else if ys >= 128 { (ys - 128).to_i64() } else if ys >= 11 { tmp[ys - 11] } else { rt.packet[ys].to_i32().to_i64() }
+            else if ys >= 128 { (ys - 128).to_i64() } else if ys >= 11 { if ys - 11 >= i { return (false, 0) }; tmp[ys - 11] }
+            else if ys >= 3 && ys <= 5 { rt.packet[(18 + ys).to_u64()].to_i32().to_i64() } else { return (false, 0) }
         let r: i64 = match op {
             0 => x + y
             1 => x - y
@@ -891,7 +895,8 @@ priv fn eval_outer_arg(rt: Runtime, out_ops: [u32; 8], call_at: u32, arg_src: u3
         tmp[i] = r
     }
     let a: i64 = if arg_src == 0 { acc.to_i64() } else if arg_src == 1 { idx.to_i64() }
-        else if arg_src >= 128 { (arg_src - 128).to_i64() } else if arg_src >= 11 { tmp[arg_src - 11] } else { rt.packet[arg_src].to_i32().to_i64() }
+        else if arg_src >= 128 { (arg_src - 128).to_i64() } else if arg_src >= 11 { if arg_src - 11 >= call_at { return (false, 0) }; tmp[arg_src - 11] }
+        else if arg_src >= 3 && arg_src <= 5 { rt.packet[(18 + arg_src).to_u64()].to_i32().to_i64() } else { return (false, 0) }
     if a < -2147483648 || a > 2147483647 { return (false, 0) }
     (true, a.to_i32())
 }
@@ -1202,7 +1207,7 @@ priv fn execute_dse_outer(mut rt: Runtime, frame: Frame, outer_k: Kernel, f: Val
             cur = nxt
         }
         pay_backedges_u64(mut rt, outer_n.to_u64() * (pt.n.to_u64() + 1) - 1)?
-        rt.host.jit_stats.folded += outer_n.to_u64() * pt.n.to_u64()
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, outer_n.to_u64() * pt.n.to_u64())
         rt.stack[frame.base + outer_k.acc] = Value.int(cur)
         rt.stack[frame.base + outer_k.counter] = Value.int(index + outer_n.to_i32() - 1)
         return true
@@ -1232,7 +1237,7 @@ priv fn execute_dse_outer(mut rt: Runtime, frame: Frame, outer_k: Kernel, f: Val
             cur = nxt
         }
         pay_backedges_u64(mut rt, outer_n.to_u64() * (sp.n.to_u64() + 1) - 1)?
-        rt.host.jit_stats.folded += outer_n.to_u64() * sp.n.to_u64()
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, outer_n.to_u64() * sp.n.to_u64())
         rt.stack[frame.base + outer_k.acc] = Value.int(cur)
         rt.stack[frame.base + outer_k.counter] = Value.int(index + outer_n.to_i32() - 1)
         return true
@@ -1280,7 +1285,7 @@ priv fn execute_dse_outer(mut rt: Runtime, frame: Frame, outer_k: Kernel, f: Val
     }
     commit_dse_plan(mut rt, plan, last_arg)
     pay_backedges_u64(mut rt, outer_n.to_u64() * (plan.n.to_u64() * 2 + 1) - 1)?
-    rt.host.jit_stats.folded += outer_n.to_u64() * (plan.n * 2).to_u64()
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, outer_n.to_u64() * (plan.n * 2).to_u64())
     rt.stack[frame.base + outer_k.acc] = Value.int(cur)
     rt.stack[frame.base + outer_k.counter] = Value.int(index + outer_n.to_i32() - 1)
     true

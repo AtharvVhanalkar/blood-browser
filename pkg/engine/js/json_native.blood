@@ -1172,6 +1172,7 @@ priv fn fj_fast_one_record_at(mut rt: Runtime, base: u64, len: u64, pos_body: u6
     }
     if pos >= len || rt.latin[base + pos] != 125u8 { rt.bump = o; return (0, EMPTY) }
     if pred_n + 2 < obj_words { for k in pred_n..(obj_words - 2) { rt.heap[o + 2 + k] = UNDEFINED.bits } }
+    if rt.entry.level != 0 { rt.handed += (rt.bump - o).to_u64() }
     (pos + 1, Value.object(o))
 }
 
@@ -1196,6 +1197,7 @@ priv fn fj_make_array_slice(mut rt: Runtime, arr_shape: u32, sbuf: [u64], items:
         let list = rt.bump
         let o = list + lwords
         rt.bump = o + awords
+        if rt.entry.level != 0 { rt.handed += (lwords + awords).to_u64() }
         rt.heap[list] = cap.to_u64() | (KIND_LIST.to_u64() << 32)
         if items.is_empty() {
             for i in 0..count.to_u64() { rt.heap[list.to_u64() + 1 + i] = sbuf[i] }
@@ -1332,6 +1334,7 @@ priv fn fj_fast_array_tiny(mut rt: Runtime, base: u64, len: u64, pos0: u64, shap
         let list = rt.bump
         let o = list + lwords
         rt.bump = o + awords
+        if rt.entry.level != 0 { rt.handed += (lwords + awords).to_u64() }
         rt.heap[list] = cap.to_u64() | (KIND_LIST.to_u64() << 32)
         for i in 0..count.to_u64() { rt.heap[list.to_u64() + 1 + i] = sbuf[i] }
         if cap > count { rt.heap[list.to_u64() + 1 + count.to_u64()] = EMPTY.bits }
@@ -1454,8 +1457,14 @@ priv fn fj_object(mut rt: Runtime, mut p: FastJson, depth: u32) -> Value fails {
         return Value.object(rt.new_cell(p.root_obj_shape))
     }
     // Fast path: match predicted shape from the previous sibling object (V8-style JSON map cache).
+    // Save outer prediction locally before recursing into `fj_value`, because nested objects
+    // overwrite `p.pred_*` while parsing their own fields.
     let pred_n = p.pred_count
     if pred_n != 0 {
+        let pred_shape = p.pred_shape
+        let pred_keys = p.pred_keys
+        let pred_koff = p.pred_koff
+        let pred_klen = p.pred_klen
         let saved_pos = p.pos
         let vals: [Value; 8] = [UNDEFINED; 8]
         let matched = true
@@ -1466,8 +1475,8 @@ priv fn fj_object(mut rt: Runtime, mut p: FastJson, depth: u32) -> Value fails {
                 p.pos += 1
                 fj_skip_ws(rt, mut p)
             }
-            let klen = p.pred_klen[j].to_u64()
-            let koff = p.pred_koff[j].to_u64()
+            let klen = pred_klen[j].to_u64()
+            let koff = pred_koff[j].to_u64()
             if p.pos + klen + 2 > p.len || rt.latin[p.base + p.pos] != '"' ||
                 rt.latin[p.base + p.pos + 1 + klen] != '"' ||
                 !fj_bytes_eq(rt, p.base + p.pos + 1, koff, klen) {
@@ -1486,8 +1495,13 @@ priv fn fj_object(mut rt: Runtime, mut p: FastJson, depth: u32) -> Value fails {
             fj_skip_ws(rt, mut p)
             if p.pos < p.len && rt.latin[p.base + p.pos] == '}' {
                 p.pos += 1
-                let o = rt.new_cell(p.pred_shape)
+                let o = rt.new_cell(pred_shape)
                 for j in 0u32..pred_n { rt.heap[o + 2 + j] = vals[j].bits }
+                p.pred_shape = pred_shape
+                p.pred_count = pred_n
+                p.pred_keys = pred_keys
+                p.pred_koff = pred_koff
+                p.pred_klen = pred_klen
                 return Value.object(o)
             }
         }

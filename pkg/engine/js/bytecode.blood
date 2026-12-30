@@ -440,7 +440,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
         move syntax
     } else { Option.None }
     let b = Builder { locals: Map.new(), ctor: info.ctor,
-        kernel_base: if rt.host.jit.is_some() { rt.kernels.len().to_u32() + 1 } else { 0 }
+        kernel_base: if rt.host.jit.is_some() { kernel_count(rt).to_u32() + 1 } else { 0 }
         first: rt.units[info.unit].first, origin: rt.code.len().to_u32()
         const_base: rt.consts.len().to_u32(), site_base: rt.sites.len().to_u32()
     }
@@ -504,7 +504,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     charge_metadata(mut rt, b.code.len() * 4 + b.sites.len() * 64 + b.values.len() * 8 + b.call_positions.len() * 8)
     if !b.kernels.is_empty() {
         charge_metadata(mut rt, b.kernels.len() * 512)
-        rt.kernels.append_move(move b.kernels)
+        append_kernels(mut rt, b.kernels)
     }
     rt.code.append_move(move b.code)
     rt.call_positions.append_move(move b.call_positions)

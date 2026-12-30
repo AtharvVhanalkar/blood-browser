@@ -93,4 +93,12 @@ test "fast_extract soundness: deopt on getters, setters, overrides, aliased obje
     verify_script("const s=\"[{\\\"id\\\":0,\\\"v\\\":1},{\\\"id\\\":1,\\\"v\\\":1.5},{\\\"id\\\":2,\\\"v\\\":\\\"a\\\\nb\\\"},{\\\"x\\\":9}]\"; const p=JSON.parse(s); p.length+\":\"+p[1].v+\":\"+p[2].v.length+\":\"+p[3].x", "4:1.5:3:9")?
     // Object getter summarize
     verify_script("(()=>{ \"use strict\"; const a=[3,4,5],n=3,b=a.map(x=>({v:x,get fare(){return this.v}})); function f(s){let total=0;for(let i=0;i<n;i++)total+=b[i].fare+s;return total} return f(2) })()", "18")?
+    // Nested JSON object must not clobber outer predicted shape/keys
+    verify_script("const p=JSON.parse(\"[{\\\"a\\\":1},{\\\"a\\\":{\\\"b\\\":2}},{\\\"a\\\":{\\\"b\\\":3}}]\"); Object.keys(p[1]).join(\",\")+\":\"+p[1].a.b+\":\"+Object.keys(p[2]).join(\",\")+\":\"+p[2].a.b", "a:2:a:3")?
+    verify_script("const p=JSON.parse(\"[{\\\"a\\\":1,\\\"c\\\":2},{\\\"a\\\":{\\\"x\\\":9},\\\"c\\\":4}]\"); Object.keys(p[1]).join(\",\")+\":\"+p[1].a.x+\":\"+p[1].c", "a,c:9:4")?
+    // Non-global non-sticky RegExp replace must still coerce lastIndex via ToLength
+    verify_script("(()=>{ const r=/a/; r.lastIndex={valueOf(){throw 7}}; try { \"a\".replace(r,\"b\"); return \"no-throw\" } catch (e) { return \"err:\"+e } })()", "err:7")?
+    verify_script("(()=>{ const r=/a/; r.lastIndex={valueOf(){throw 9}}; try { r[Symbol.replace](\"a\",\"b\"); return \"no-throw\" } catch (e) { return \"err:\"+e } })()", "err:9")?
+    // Folded DSE outer loop reading captured outer inputs (offset + extra)
+    verify_script("(()=>{ \"use strict\"; const a=[10,20,30],n=3,b=a.slice(),offset=7,extra=5; function inner(s){let t=0;for(let i=0;i<n;i++)b[i]=a[i]+s;for(let i=0;i<n;i++)t+=b[i];return t} function run(k){let acc=0;for(let i=0;i<k;i++)acc=(acc+inner(i+offset)+extra)|0;return acc} return run(40)+\":\"+b[2] })()", "5780:76")?
 }

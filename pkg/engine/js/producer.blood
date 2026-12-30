@@ -102,7 +102,7 @@ priv fn projected_total(rt: Runtime, frame: Frame, pc: u32, dst: u32, at: u32, f
         rt.fuel <= 8 || rt.full_due || rt.gc_due || rt.gc_stress || rt.terminated || rt.out_of_memory || rt.open ||
         rt.no_gc != rt.entry.level || rt.frames.len() >= 15998 || rt.depth+2 >= rt.max_depth ||
         rt.recursion_guard && rt.depth+2 >= rt.native_limit || rt.heap[rt.stack[at].ix()+2]>>40 != rt.realm.to_u64() { return ProjectionSum {} }
-    let loop_plan = rt.kernels[owner.reduction.to_u32()-1]
+    let loop_plan = kernel(rt, owner.reduction.to_u32()-1)
     if loop_plan.test_pc != pc+3 || loop_plan.heat != 0 || loop_plan.calls != 0 ||
         loop_plan.inclusive || loop_plan.descending || loop_plan.field != NIL || loop_plan.array != 3 ||
         loop_plan.count != 1 || loop_plan.inputs[0] != dst-frame.base ||
@@ -127,7 +127,7 @@ priv fn projected_total(rt: Runtime, frame: Frame, pc: u32, dst: u32, at: u32, f
     let inner = rt.funcs[rt.hidden(f,0).ix()]
     if inner.batch == 0 || rt.units[inner.unit].realm != rt.realm ||
         rt.top.to_u64()+inner.regs.to_u64()+8 > rt.max_stack { return ProjectionSum {} }
-    let cb = rt.kernels[inner.batch.to_u32()-1]
+    let cb = kernel(rt, inner.batch.to_u32()-1)
     if cb.heat != 0 { return ProjectionSum {} }
     // Even a discarded lexical read must respect its TDZ.
     for i in 0u32..cb.count {

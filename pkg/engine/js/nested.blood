@@ -198,7 +198,7 @@ priv fn factor_extra(mut rt: Runtime, caller: Frame, f: Value, argument: Value, 
     // --- Case A: NATIVE_MASK (json.preparsed, string.starts/slice/lower/literal-test/class-test)
     //     and NATIVE_ITER (array.forof) ---
     if info.reduction != 0 && info.prefix == 1 {
-        let k = rt.kernels[info.reduction.to_u32() - 1]
+        let k = kernel(rt, info.reduction.to_u32() - 1)
         if !argument.is_empty() && (k.heat != 0 || !argument.is_int()) { return Factor {} }
 
         // A1: NATIVE_MASK (predicate scan independent of parameter 5)
@@ -379,7 +379,7 @@ priv fn factor_extra(mut rt: Runtime, caller: Frame, f: Value, argument: Value, 
     let cb_info = rt.funcs[cb_fn]
     if cb_info.batch == 0 || rt.units[cb_info.unit].realm != rt.realm ||
         rt.top.to_u64() + cb_info.regs.to_u64() + 8 > rt.max_stack { return Factor {} }
-    let k_cb = rt.kernels[cb_info.batch.to_u32() - 1]
+    let k_cb = kernel(rt, cb_info.batch.to_u32() - 1)
     let n = rt.array_len(arr.ix())
     let list = rt.elems(arr.ix())
     if n < 1 || n > 8192 || n > rt.list_cap(list) { return Factor {} }
@@ -469,7 +469,7 @@ priv fn factor_extra(mut rt: Runtime, caller: Frame, f: Value, argument: Value, 
         let w_call = rt.code[after_clos]
         if (w_call & 0xFFFF_00FF) != (CALL | (r_fn << 16) | (1 << 24)) { return Factor {} }
         let r_b = (w_call >> 8) & 255
-        let lp = rt.kernels[info.reduction.to_u32() - 1]
+        let lp = kernel(rt, info.reduction.to_u32() - 1)
         let p_after = after_clos + 1
         if lp.calls == 0 && !lp.inclusive && !lp.descending &&
             lp.field == NIL && lp.array == 3 && lp.count == 1 && lp.inputs[0] == r_b &&
@@ -587,16 +587,6 @@ priv fn prepare_outer_inputs(mut rt: Runtime, frame: Frame, k: Kernel, mut out_o
     true
 }
 
-@inline(never)
-priv fn nested_ops_match(k: Kernel, ops: [u32]) -> bool {
-    if k.length.to_u64() != ops.len() { return false }
-    for i in 0u64..ops.len() {
-        let w = if i < 56 { k.ops[i] } else { k.inputs[i - 56] }
-        if w != ops[i] { return false }
-    }
-    true
-}
-
 /// Compile (if needed) and execute a Mode 6 NESTED_FLOW kernel via the worker port,
 /// caching the immutable ticket as a `mode == 6` entry in `rt.kernels`.
 priv fn execute_nested(mut rt: Runtime, ops: [u32], outer_turns: u32) -> bool fails { Throw } {
@@ -607,13 +597,22 @@ priv fn execute_nested(mut rt: Runtime, ops: [u32], outer_turns: u32) -> bool fa
     for w in ops { hash = (hash ^ w.to_u64()).wrapping_mul(1099511628211u64) }
     let idx = NIL
     let nested_count: u32 = 0
-    for j in 0..rt.kernels.len() {
-        let kj = rt.kernels[j]
-        if kj.mode == 6 && kj.owner_realm == r {
+    let total_k = kernel_count(rt)
+    for j in 0u64..total_k {
+        let jb = j * KERNEL_WORDS
+        if rt.kernels[jb + 3] == 6 && rt.kernels[jb + 2] == r {
             nested_count += 1
-            if kj.key_bits == hash && nested_ops_match(kj, ops) {
-                idx = j.to_u32()
-                break
+            let jhash = rt.kernels[jb + 27].to_u64() | (rt.kernels[jb + 28].to_u64() << 32)
+            if jhash == hash && rt.kernels[jb + 4].to_u64() == ops.len() {
+                let same = true
+                for i in 0u64..ops.len() {
+                    let w = if i < 56 { rt.kernels[jb + 47 + i] } else { rt.kernels[jb + 39 + (i - 56)] }
+                    if w != ops[i] { same = false; break }
+                }
+                if same {
+                    idx = j.to_u32()
+                    break
+                }
             }
         }
     }
@@ -623,33 +622,33 @@ priv fn execute_nested(mut rt: Runtime, ops: [u32], outer_turns: u32) -> bool fa
         for i in 0u64..ops.len() {
             if i < 56 { nk.ops[i] = ops[i] } else { nk.inputs[i - 56] = ops[i] }
         }
-        rt.kernels.push(nk)
-        idx = (rt.kernels.len() - 1).to_u32()
+        idx = push_kernel(mut rt, nk)
     }
-    let ticket = rt.kernels[idx].ticket
-    let fresh = !ticket.ready(port)
+    let owner = kernel_owner(rt, idx)
+    let slot = kernel_slot(rt, idx)
+    let fresh = !jsjit.slot_ready(port, owner, slot)
     let started = if fresh { std.perf.now_ns() } else { 0 }
-    let ok = jsjit.execute(port, mut ticket, ops, 6, mut rt.packet, outer_turns, rt.deadline_ns)
-    rt.kernels[idx].ticket = ticket
+    let ok = jsjit.execute_slot(port, mut owner, mut slot, ops, 6, mut rt.packet, outer_turns, rt.deadline_ns)
+    set_kernel_slot(mut rt, idx, owner, slot)
     if fresh {
-        if !ticket.ready(port) {
-            rt.host.jit_stats.refused += 1
-            if rt.host.jit_stats.pages == 0 { rt.host.attach_jit(.None) }
+        if !jsjit.slot_ready(port, owner, slot) {
+            jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_REFUSED, 1)
+            if jsjit.stat_pages(rt.host.jit_stats) == 0 { rt.host.attach_jit(.None) }
             return false
         }
-        rt.host.jit_stats.pages += 1
-        rt.host.jit_stats.published += 1
-        rt.host.jit_stats.build_ns += std.perf.now_ns() - started
-        if !rt.kernels[idx].charged {
-            rt.kernels[idx].charged = true
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_PAGES, 1u64)
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_PUBLISHED, 1)
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_BUILD_NS, std.perf.now_ns() - started)
+        if !kernel_charged(rt, idx) {
+            set_kernel_charged(mut rt, idx)
             charge_metadata(mut rt, 4096)
         }
         rt.poll(true)?
         if rt.fuel <= 0 { return false }
     }
-    rt.host.jit_stats.batches += 1
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_BATCHES, 1)
     if !ok {
-        rt.host.jit_stats.exits += 1
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_EXITS, 1)
         rt.poll(true)?
         return false
     }
@@ -692,7 +691,7 @@ priv fn nested_flow(mut rt: Runtime, frame: Frame, outer_id: u32, outer_k: Kerne
 
     // --- Inner Case 1 & 2: `pipeline.fused` (k.stream) and `array.xor` (k.xor_input) ---
     if info.reduction != 0 && info.prefix == 1 {
-        let ki = rt.kernels[info.reduction.to_u32() - 1]
+        let ki = kernel(rt, info.reduction.to_u32() - 1)
         if (ki.stream || ki.xor_input != NIL) && !ki.descending && !ki.inclusive && ki.field == NIL {
             let exit = rt.code[ki.exit_slot]
             if exit >= info.end || rt.code[exit] != (RET | (ki.acc << 8)) { return false }
@@ -805,8 +804,8 @@ priv fn nested_flow(mut rt: Runtime, frame: Frame, outer_id: u32, outer_k: Kerne
         // Case 3: `pipeline.chain` (`FLOW_LINK` immediately after CALL)
         if p_next < info.end && (rt.code[p_next] & 65535) == FLOW_LINK {
             let plan_id = rt.code[p_next] >> 16
-            if plan_id == 0 || plan_id > rt.kernels.len() { return false }
-            let kc = rt.kernels[plan_id - 1]
+            if plan_id == 0 || plan_id.to_u64() > kernel_count(rt) { return false }
+            let kc = kernel(rt, plan_id - 1)
             if kc.length == 0 || kc.limit == NIL || kc.guard != cb_fn || kc.test_pc != p_next { return false }
             if !array_proto_method_is(rt, array, site, kc.method.to_u8()) { return false }
             // Re-verify every link method on current Array.prototype!
@@ -843,10 +842,10 @@ priv fn nested_flow(mut rt: Runtime, frame: Frame, outer_id: u32, outer_k: Kerne
         } else if info.reduction != 0 && array_proto_method_is(rt, array, site, Q_FILTER) {
             // Case 4: `const b = a.filter(x => x + s > cut); let t = 0; for (let i = 0; i < b.length; i++) t += b[i]; return t;`
             let r_b = (w_call >> 8) & 255
-            let lp = rt.kernels[info.reduction.to_u32() - 1]
+            let lp = kernel(rt, info.reduction.to_u32() - 1)
             let cb_info = rt.funcs[cb_fn]
             if cb_info.batch == 0 || rt.units[cb_info.unit].realm != rt.realm { return false }
-            let k_cb = rt.kernels[cb_info.batch.to_u32() - 1]
+            let k_cb = kernel(rt, cb_info.batch.to_u32() - 1)
             if !k_cb.filter || k_cb.callback != 1 || k_cb.length == 0 || k_cb.length > 2 { return false }
             if lp.calls != 0 || lp.inclusive || lp.descending ||
                 lp.field != NIL || lp.array != 3 || lp.count != 1 || lp.inputs[0] != r_b ||
@@ -914,7 +913,7 @@ priv fn nested_flow(mut rt: Runtime, frame: Frame, outer_id: u32, outer_k: Kerne
     } else {
         pay_backedges_u64(mut rt, rn64 * (il64 + 1) - 1)?
     }
-    rt.host.jit_stats.iterations += run_n.to_u64() * inner_len.to_u64()
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_ITERATIONS, run_n.to_u64() * inner_len.to_u64())
     rt.stack[frame.base + outer_k.acc] = Value.int(rt.packet[0].to_i32())
     rt.stack[frame.base + outer_k.counter] = Value.int(index + run_n.to_i32() - 1)
     let _ = outer_id

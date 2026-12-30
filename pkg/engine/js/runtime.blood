@@ -173,7 +173,10 @@ pub linear struct Runtime {
     pub base: u32
     pub pc: u32
     pub frames: Vec<Frame>
-    priv kernels: Vec<Kernel> = []
+    // Packed fixed-stride kernel plans (`KERNEL_WORDS` u32s per entry, including
+    // generation owner and slot). Keeping `Kernel`'s scalar fields out of `Runtime`'s
+    // type graph keeps `Runtime` within Blood's `[access]` analysis budget.
+    priv kernels: Vec<u32> = []
     priv packet: Vec<u64> = []
     pub code: Vec<u32>
     pub call_positions: Vec<(u32, u32)> = []

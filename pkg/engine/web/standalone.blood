@@ -24,6 +24,6 @@ priv fn renew_jit(mut h: Host) {
     let old = std.mem.replace(mut h.jit, .None)
     if move old is .Some(port) {
         h.attach_jit(.Some(jsjit.Port.renew(move port)))
-        h.jit_stats.pages = 0
+        jsjit.stat_set_pages(mut h.jit_stats, 0)
     }
 }

@@ -26,7 +26,8 @@ priv struct Kernel {
     calls: u32 = 0
     call_op: u32 = 0
     constant: bool = false
-    ticket: jsjit.Ticket = jsjit.Ticket.new()
+    owner_id: u64 = 0
+    slot: u32 = 0
     charged: bool = false
     owner_realm: u32 = NIL
     mode: u32 = NIL
@@ -54,6 +55,150 @@ priv struct Kernel {
     feedback: Feedback = Feedback {}
     ops: [u32; 56] = [0; 56]
     length: u32 = 0
+}
+
+priv const KERNEL_WORDS: u64 = 108
+
+@inline priv fn kernel_count(rt: Runtime) -> u64 { rt.kernels.len() / KERNEL_WORDS }
+@inline priv fn kernel_heat(rt: Runtime, id: u32) -> u32 { rt.kernels[id.to_u64() * KERNEL_WORDS] }
+@inline priv fn set_kernel_heat(mut rt: Runtime, id: u32, heat: u32) { rt.kernels[id.to_u64() * KERNEL_WORDS] = heat }
+@inline priv fn kernel_len(rt: Runtime, id: u32) -> u32 { rt.kernels[id.to_u64() * KERNEL_WORDS + 4] }
+@inline priv fn kernel_charged(rt: Runtime, id: u32) -> bool { (rt.kernels[id.to_u64() * KERNEL_WORDS + 1] & 32) != 0 }
+@inline priv fn set_kernel_charged(mut rt: Runtime, id: u32) { rt.kernels[id.to_u64() * KERNEL_WORDS + 1] |= 32 }
+@inline priv fn kernel_owner(rt: Runtime, id: u32) -> u64 {
+    let b = id.to_u64() * KERNEL_WORDS
+    rt.kernels[b + 103].to_u64() | (rt.kernels[b + 104].to_u64() << 32)
+}
+@inline priv fn kernel_slot(rt: Runtime, id: u32) -> u32 { rt.kernels[id.to_u64() * KERNEL_WORDS + 105] }
+@inline priv fn set_kernel_slot(mut rt: Runtime, id: u32, owner: u64, slot: u32) {
+    let b = id.to_u64() * KERNEL_WORDS
+    rt.kernels[b + 103] = owner.to_u32()
+    rt.kernels[b + 104] = (owner >> 32).to_u32()
+    rt.kernels[b + 105] = slot
+}
+priv fn clear_kernel_slots(mut rt: Runtime) {
+    let n = kernel_count(rt)
+    for i in 0u64..n {
+        let b = i * KERNEL_WORDS
+        rt.kernels[b + 103] = 0
+        rt.kernels[b + 104] = 0
+        rt.kernels[b + 105] = 0
+    }
+}
+@inline priv fn set_kernel_mode_realm(mut rt: Runtime, id: u32, mode: u32, realm: u32) {
+    let b = id.to_u64() * KERNEL_WORDS
+    rt.kernels[b + 2] = realm
+    rt.kernels[b + 3] = mode
+}
+
+priv fn write_kernel_words(mut rt: Runtime, base: u64, k: Kernel) {
+    let flags: u32 = (if k.sum { 1u32 } else { 0 }) | (if k.factor { 2u32 } else { 0 }) |
+        (if k.filter { 4u32 } else { 0 }) | (if k.projection { 8u32 } else { 0 }) |
+        (if k.constant { 16u32 } else { 0 }) | (if k.charged { 32u32 } else { 0 }) |
+        (if k.descending { 64u32 } else { 0 }) | (if k.inclusive { 128u32 } else { 0 }) |
+        (if k.closure { 256u32 } else { 0 }) | (if k.require_object { 512u32 } else { 0 }) |
+        (if k.append { 1024u32 } else { 0 }) | (if k.stream { 2048u32 } else { 0 }) |
+        (if k.feedback.subtract { 4096u32 } else { 0 })
+    rt.kernels[base + 0] = k.heat
+    rt.kernels[base + 1] = flags
+    rt.kernels[base + 2] = k.owner_realm
+    rt.kernels[base + 3] = k.mode
+    rt.kernels[base + 4] = k.length
+    rt.kernels[base + 5] = k.test_pc
+    rt.kernels[base + 6] = k.exit_slot
+    rt.kernels[base + 7] = k.callback
+    rt.kernels[base + 8] = k.update
+    rt.kernels[base + 9] = k.callee
+    rt.kernels[base + 10] = k.method
+    rt.kernels[base + 11] = k.forwarded
+    rt.kernels[base + 12] = k.guard
+    rt.kernels[base + 13] = k.xor_input
+    rt.kernels[base + 14] = k.calls
+    rt.kernels[base + 15] = k.call_op
+    rt.kernels[base + 16] = k.counter
+    rt.kernels[base + 17] = k.acc
+    rt.kernels[base + 18] = k.limit
+    rt.kernels[base + 19] = k.length_site
+    rt.kernels[base + 20] = k.count
+    rt.kernels[base + 21] = k.array
+    rt.kernels[base + 22] = k.destination
+    rt.kernels[base + 23] = k.shift
+    rt.kernels[base + 24] = k.field
+    rt.kernels[base + 25] = k.child
+    rt.kernels[base + 26] = k.dynamic
+    rt.kernels[base + 27] = k.key_bits.to_u32()
+    rt.kernels[base + 28] = (k.key_bits >> 32).to_u32()
+    rt.kernels[base + 29] = k.predicate.source
+    rt.kernels[base + 30] = k.predicate.field
+    rt.kernels[base + 31] = k.predicate.method
+    rt.kernels[base + 32] = k.predicate.fold
+    rt.kernels[base + 33] = k.predicate.argument
+    rt.kernels[base + 34] = k.predicate.slice_end
+    rt.kernels[base + 35] = k.predicate.regex
+    rt.kernels[base + 36] = k.feedback.end
+    rt.kernels[base + 37] = k.feedback.scale
+    rt.kernels[base + 38] = k.feedback.term
+    for i in 0u64..8 { rt.kernels[base + 39 + i] = k.inputs[i] }
+    for i in 0u64..56 { rt.kernels[base + 47 + i] = k.ops[i] }
+    rt.kernels[base + 103] = k.owner_id.to_u32()
+    rt.kernels[base + 104] = (k.owner_id >> 32).to_u32()
+    rt.kernels[base + 105] = k.slot
+    rt.kernels[base + 106] = 0
+    rt.kernels[base + 107] = 0
+}
+
+priv fn kernel(rt: Runtime, id: u32) -> Kernel {
+    let b = id.to_u64() * KERNEL_WORDS
+    let flags = rt.kernels[b + 1]
+    let inputs: [u32; 8] = [0; 8]
+    for i in 0u64..8 { inputs[i] = rt.kernels[b + 39 + i] }
+    let ops: [u32; 56] = [0; 56]
+    for i in 0u64..56 { ops[i] = rt.kernels[b + 47 + i] }
+    Kernel {
+        heat: rt.kernels[b + 0]
+        sum: flags & 1 != 0, factor: flags & 2 != 0, filter: flags & 4 != 0
+        projection: flags & 8 != 0, constant: flags & 16 != 0, charged: flags & 32 != 0
+        descending: flags & 64 != 0, inclusive: flags & 128 != 0, closure: flags & 256 != 0
+        require_object: flags & 512 != 0, append: flags & 1024 != 0, stream: flags & 2048 != 0
+        owner_realm: rt.kernels[b + 2], mode: rt.kernels[b + 3], length: rt.kernels[b + 4]
+        test_pc: rt.kernels[b + 5], exit_slot: rt.kernels[b + 6], callback: rt.kernels[b + 7]
+        update: rt.kernels[b + 8], callee: rt.kernels[b + 9], method: rt.kernels[b + 10]
+        forwarded: rt.kernels[b + 11], guard: rt.kernels[b + 12], xor_input: rt.kernels[b + 13]
+        calls: rt.kernels[b + 14], call_op: rt.kernels[b + 15], counter: rt.kernels[b + 16]
+        acc: rt.kernels[b + 17], limit: rt.kernels[b + 18], length_site: rt.kernels[b + 19]
+        count: rt.kernels[b + 20], array: rt.kernels[b + 21], destination: rt.kernels[b + 22]
+        shift: rt.kernels[b + 23], field: rt.kernels[b + 24], child: rt.kernels[b + 25]
+        dynamic: rt.kernels[b + 26]
+        key_bits: rt.kernels[b + 27].to_u64() | (rt.kernels[b + 28].to_u64() << 32)
+        owner_id: rt.kernels[b + 103].to_u64() | (rt.kernels[b + 104].to_u64() << 32)
+        slot: rt.kernels[b + 105]
+        predicate: ScanGuard {
+            source: rt.kernels[b + 29], field: rt.kernels[b + 30], method: rt.kernels[b + 31]
+            fold: rt.kernels[b + 32], argument: rt.kernels[b + 33], slice_end: rt.kernels[b + 34]
+            regex: rt.kernels[b + 35]
+        }
+        feedback: Feedback {
+            end: rt.kernels[b + 36], scale: rt.kernels[b + 37], term: rt.kernels[b + 38]
+            subtract: flags & 4096 != 0
+        }
+        inputs, ops
+    }
+}
+
+priv fn set_kernel(mut rt: Runtime, id: u32, k: Kernel) {
+    write_kernel_words(mut rt, id.to_u64() * KERNEL_WORDS, k)
+}
+
+priv fn push_kernel(mut rt: Runtime, k: Kernel) -> u32 {
+    let id = kernel_count(rt).to_u32()
+    let base = rt.kernels.len()
+    for _ in 0u64..KERNEL_WORDS { rt.kernels.push(0) }
+    write_kernel_words(mut rt, base, k)
+    id
+}
+
+priv fn append_kernels(mut rt: Runtime, items: [Kernel]) {
+    for k in items { let _ = push_kernel(mut rt, k) }
 }
 
 priv fn input_lane(mut k: Kernel, source: u32) -> u32 {
@@ -515,28 +660,28 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 @inline(never)
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw } {
     if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return false }
-    let k = rt.kernels[id]
+    let k = kernel(rt, id)
     if k.append { return append_chunk(mut rt,frame,k) }
     if k.stream { return fold_flow(mut rt,frame,id,k)? }
     if k.destination != NIL { return transfer_chunk(mut rt, frame, k) }
-    if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { rt.kernels[id].heat = 128; return false }
+    if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { set_kernel_heat(mut rt, id, 128); return false }
     if k.calls != 0 && !k.factor && !k.closure && k.callee != NIL {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
-        if k.forwarded != NIL && !forwarded_leaf(rt,f,k.forwarded) { rt.kernels[id].heat = 128; return false }
+        if k.forwarded != NIL && !forwarded_leaf(rt,f,k.forwarded) { set_kernel_heat(mut rt, id, 128); return false }
         if k.projection {
             if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
                 rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return false }
             let getter = rt.funcs[rt.hidden(f, 0).ix()]
-            if !projection(rt, getter, mut k) { rt.kernels[id].heat = 128; return false }
+            if !projection(rt, getter, mut k) { set_kernel_heat(mut rt, id, 128); return false }
         } else if !inline_add(rt, f, k.calls) && !(k.sum && guarded_leaf(rt, f, mut k)) {
             // A stable subtraction leaf can also be folded locally, never
             // under the native ticket for addition.
             if k.calls != 1 || !k.sum || !inline_add(rt, f, k.calls, true) {
-                rt.kernels[id].heat = 128
+                set_kernel_heat(mut rt, id, 128)
                 return false
             }
             k.ops[k.call_op] |= 1
-            if !additive(k) { rt.kernels[id].heat = 128; return false }
+            if !additive(k) { set_kernel_heat(mut rt, id, 128); return false }
             k.constant = true
         }
     }
@@ -544,28 +689,28 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
     let bound = kernel_input(rt, frame, k.limit)
     if k.length_site != NIL {
         if rt.sites[k.length_site].key != js.sym.LENGTH || rt.class_of(bound) != CLASS_ARRAY {
-            rt.kernels[id].heat = 128
+            set_kernel_heat(mut rt, id, 128)
             return false
         }
         bound = Value.uint(rt.array_len(bound.ix()).to_u64())
     }
     let acc = rt.stack[frame.base+k.acc]
-    if !index.is_int() || !bound.is_int() || (!k.sum && !acc.is_int()) { rt.kernels[id].heat = 128; return false }
+    if !index.is_int() || !bound.is_int() || (!k.sum && !acc.is_int()) { set_kernel_heat(mut rt, id, 128); return false }
     let left = index.as_int().to_i64()
     let right = bound.as_int().to_i64()
     let distance = (if k.descending { left-right } else { right-left }) + (if k.inclusive { 1 } else { 0 })
-    if distance < (if k.sum || k.factor { 2 } else { 96 }) { rt.kernels[id].heat = if k.factor { 1 } else { 32 }; return false }
+    if distance < (if k.sum || k.factor { 2 } else { 96 }) { set_kernel_heat(mut rt, id, if k.factor { 1 } else { 32 }); return false }
     let n = std.num.min(distance, jsjit.BATCH.to_i64()).to_u32()
     let step: i32 = if k.descending { -1 } else { 1 }
     if rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return false }
     let .Some(port) = rt.host.jit else { return false }
     // Below the handoff threshold or after publication, exact
     // reductions can run locally even when totals cross int32.
-    if k.sum && (k.constant || k.ticket.ready(port) || !acc.is_int() || n < 2048) {
+    if k.sum && (k.constant || jsjit.slot_ready(port, k.owner_id, k.slot) || !acc.is_int() || n < 2048) {
         let v = fold_add(rt, frame, k, index.as_int(), step, n, acc)
-        if v.is_empty() { rt.kernels[id].heat = 128; return false }
+        if v.is_empty() { set_kernel_heat(mut rt, id, 128); return false }
         pay_backedges(mut rt, n*(k.calls+1)-1)?
-        rt.host.jit_stats.folded += n.to_u64()
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64())
         rt.stack[frame.base+k.acc] = v
         rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*(n.to_i32()-1))
         return true
@@ -594,7 +739,7 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
             if nested_flow(mut rt, frame, id, k, f, index.as_int(), nest_n, acc)? { return true }
             let dse_n = std.num.min(distance, 65536i64).to_u32()
             if execute_dse_outer(mut rt, frame, k, f, index.as_int(), dse_n, acc)? { return true }
-            rt.kernels[id].heat = 256
+            set_kernel_heat(mut rt, id, 256)
             return false
         }
         turns = shape.turns
@@ -608,15 +753,15 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
         let v = kernel_input(rt, frame, k.inputs[i])
         if i+3 == k.callee || i+3 == k.dynamic { continue }
         if i+3 == k.array {
-            if !snapshot(mut rt, v, rt.packet[1].to_u32(), n, k) { rt.kernels[id].heat = 128; return false }
+            if !snapshot(mut rt, v, rt.packet[1].to_u32(), n, k) { set_kernel_heat(mut rt, id, 128); return false }
         } else {
-            if !v.is_int() { rt.kernels[id].heat = 128; return false }
+            if !v.is_int() { set_kernel_heat(mut rt, id, 128); return false }
             rt.packet[3+i] = v.ix().to_u64()
         }
     }
     if !execute_kernel(mut rt, id, n, if k.descending { 1 } else { 0 })? { return false }
     pay_backedges(mut rt, n*charges-1)?
-    rt.host.jit_stats.folded += n.to_u64()*turns.to_u64()
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64()*turns.to_u64())
     rt.stack[frame.base+k.acc] = Value.int(rt.packet[0].to_i32())
     rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*(n.to_i32()-1))
     true
@@ -624,62 +769,67 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
 
 priv fn execute_kernel(mut rt: Runtime, id: u32, n: u32, mode: u32) -> bool fails { Throw } {
     let .Some(port) = rt.host.jit else { return false }
-    let k = rt.kernels[id]
+    let k = kernel(rt, id)
     // Only immutable instructions, never values, survive this lookup.
     // In one live realm the same SSA and direction can share a page
     // even when different captures and field offsets supplied the inputs.
-    if !k.ticket.ready(port) && rt.host.jit_stats.pages != 0 {
-        for j in 0..std.num.min(rt.kernels.len(), 256) {
-            if rt.kernels[j].owner_realm == rt.realm && rt.kernels[j].mode == mode &&
-                rt.kernels[j].length == k.length && rt.kernels[j].ticket.ready(port) &&
-                rt.kernels[j].ops[..k.length.to_u64()].eq(k.ops[..k.length.to_u64()]) {
-                k.ticket = rt.kernels[j].ticket
+    if !jsjit.slot_ready(port, k.owner_id, k.slot) && jsjit.stat_pages(rt.host.jit_stats) != 0 {
+        let limit = std.num.min(kernel_count(rt), 256)
+        let klen = k.length.to_u64()
+        for j in 0u64..limit {
+            let jb = j * KERNEL_WORDS
+            let jo = rt.kernels[jb + 103].to_u64() | (rt.kernels[jb + 104].to_u64() << 32)
+            let js_slot = rt.kernels[jb + 105]
+            if rt.kernels[jb + 2] == rt.realm && rt.kernels[jb + 3] == mode &&
+                rt.kernels[jb + 4] == k.length && jsjit.slot_ready(port, jo, js_slot) &&
+                rt.kernels[jb + 47..jb + 47 + klen].eq(k.ops[..klen]) {
+                k.owner_id = jo
+                k.slot = js_slot
                 break
             }
         }
     }
-    let fresh = !k.ticket.ready(port)
+    let fresh = !jsjit.slot_ready(port, k.owner_id, k.slot)
     if !fresh && (mode == 4 && k.feedback.end != 0 && n <= 512 || mode == 5 && n <= SHORT_OUTPUT) {
         let until = rt.deadline_ns
         if fold_columns(mut rt.packet,k,n,until,mode == 5) {
-            rt.host.jit_stats.folded += n.to_u64()
+            jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_FOLDED, n.to_u64())
             return true
         }
     }
     let started = if fresh { std.perf.now_ns() } else { 0 }
-    let ok = jsjit.execute(port, mut k.ticket, k.ops[..k.length.to_u64()], mode, mut rt.packet, n, rt.deadline_ns)
-    rt.kernels[id].ticket = k.ticket
+    let ok = jsjit.execute_slot(port, mut k.owner_id, mut k.slot, k.ops[..k.length.to_u64()], mode, mut rt.packet, n, rt.deadline_ns)
+    set_kernel_slot(mut rt, id, k.owner_id, k.slot)
     if fresh {
-        if !k.ticket.ready(port) {
-            rt.host.jit_stats.refused += 1
-            rt.kernels[id].heat = NIL
+        if !jsjit.slot_ready(port, k.owner_id, k.slot) {
+            jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_REFUSED, 1)
+            set_kernel_heat(mut rt, id, NIL)
             // A late allocation/policy failure before first publication:
             // release the last sender so the worker can retire immediately.
-            if rt.host.jit_stats.pages == 0 { rt.host.attach_jit(.None) }
+            if jsjit.stat_pages(rt.host.jit_stats) == 0 { rt.host.attach_jit(.None) }
             return false
         }
-        rt.kernels[id].mode = mode
-        rt.kernels[id].owner_realm = rt.realm
-        rt.host.jit_stats.pages += 1
-        rt.host.jit_stats.published += 1
-        rt.host.jit_stats.build_ns += std.perf.now_ns() - started
+        set_kernel_mode_realm(mut rt, id, mode, rt.realm)
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_PAGES, 1u64)
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_PUBLISHED, 1)
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_BUILD_NS, std.perf.now_ns() - started)
         // The metadata charge survives checkpointing or parking. Do
         // not accrue another 4 KiB for replaying the very same program.
-        if !rt.kernels[id].charged {
-            rt.kernels[id].charged = true
+        if !kernel_charged(rt, id) {
+            set_kernel_charged(mut rt, id)
             charge_metadata(mut rt, 4096)
         }
         rt.poll(true)?
         if rt.fuel <= 0 { return false }
     }
-    rt.host.jit_stats.batches += 1
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_BATCHES, 1)
     if !ok {
-        rt.host.jit_stats.exits += 1
-        rt.kernels[id].heat = 128
+        jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_EXITS, 1)
+        set_kernel_heat(mut rt, id, 128)
         rt.poll(true)?
         return false
     }
-    rt.host.jit_stats.iterations += n.to_u64()
+    jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_ITERATIONS, n.to_u64())
     true
 }
 
