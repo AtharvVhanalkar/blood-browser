@@ -55,3 +55,49 @@ test "loop tier reloads captures across collection and respects stop and deadlin
         }
     }
 }
+
+test "transform chains reload the active capture and stop on the original tick budget" {
+    provide { jsjit.Native, std.tasks.PoolTasks } {
+        if jsjit.enabled() {
+            let rt = js.Runtime.new()?
+            let (jobs, back, port) = jsjit.open()
+            defer jobs.release()
+            defer back.release()
+            scope {
+                let task = fork { jsjit.serve(jobs, back) }
+                defer {
+                    jobs.close()
+                    let _ = std.tasks.Task.join_ok(move task)
+                }
+                let page = move rt
+                defer page.close()
+                page.host.attach_jit(.Some(move port))
+                let v = page.eval_script("""
+                    "use strict";
+                    function make(x) {
+                        const rows = Array.from({length:89}, (_,i)=>i);
+                        return function (q) {
+                            const a = rows.map(y=>y+q).map(y=>y<x?x:y).map(y=>y%13);
+                            return a[32];
+                        }
+                    }
+                    const f=make(40),g=make(77);
+                    for(let i=0;i<16;++i)f(i);
+                    f(2)
+                    """, "transform")?
+                assert v == js.Value.int(1)
+                assert page.host.jit_stats.iterations > 0 || page.host.jit_stats.refused != 0
+                page.collect()
+                assert page.eval_script("g(3)", "different")? == js.Value.int(12)
+                page.gc_stress = true
+                let before = page.host.jit_stats.iterations
+                assert page.eval_script("f(10)", "forced")? == js.Value.int(3)
+                assert page.host.jit_stats.iterations == before
+                page.gc_stress = false
+                page.set_deadline(std.perf.now_ns() + 10000000)
+                assert (try page.eval_script("for(;;) g(4)", "interrupted")).is_err()
+                assert page.terminated
+            }
+        }
+    }
+}
