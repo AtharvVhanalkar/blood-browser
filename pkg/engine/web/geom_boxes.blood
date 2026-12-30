@@ -350,7 +350,7 @@ priv fn read_offset_extent(mut h:Host,n:base.NodeId,width:bool) -> i32 {
             if h.o.check_layout { assert answer == offset_size(mut h,n).1 }
             return answer
         }
-        if h.work.layouts != 0 && h.view.layout_dirty && !h.view.images.contains(n.ix) &&
+        if (h.doc.quirks is .No || h.work.layouts != 0) && h.view.layout_dirty && !h.view.images.contains(n.ix) &&
             !h.view.frames.contains(n.ix) && id < h.view.styles.pool.len() && h.view.styles.pool[id].content.is_empty() &&
             layout.definite_extent(h.doc,h.view.styles,n,id,width) is .Some(size) &&
             layout.has_principal(h.doc,h.view.styles,n,box_limit(h)) {
