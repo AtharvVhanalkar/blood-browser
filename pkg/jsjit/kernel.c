@@ -124,7 +124,7 @@ static int truncates(const uint32_t *ops, size_t count, size_t i) {
 
 // JS Number, not C integer arithmetic. Overflow and a possibly signed
 // zero product exit *before* any result can be committed by the caller.
-static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate, int positive_factor) {
+static int binary(Assembler *a, unsigned op, uint8_t rhs, int no_ovf, int discard_neg_zero, int positive_factor) {
     if (op == 6 || op == 7) {
         if (rhs < 128) return 0;
         byte(a, 0xc1); byte(a, op == 6 ? 0xe0 : 0xf8); byte(a, rhs & 31);
@@ -136,29 +136,27 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate, int posi
         if (op == 0 || op == 1 || op == 9 || op == 10 || op == 11) {
             static const uint8_t ext[12] = {0xc0, 0xe8, 0, 0, 0, 0, 0, 0, 0, 0xe0, 0xc8, 0xf0};
             byte(a, 0x83); byte(a, ext[op]); byte(a, imm);
-            if (!truncate && op <= 1) exit_if(a, 0x80);
+            if (!no_ovf && op <= 1) exit_if(a, 0x80);
             return 1;
         }
         if (op == 2 || op == 3) {
-            if (truncate && op == 2 && (imm == 3 || imm == 5 || imm == 9)) {
-                // 1-cycle lea eax, [rax + rax*{2,4,8}] instead of 3-cycle imul.
+            if (no_ovf && op == 2 && (imm == 3 || imm == 5 || imm == 9)) {
+                // 1-cycle lea eax, [rax + rax*{2,4,8}] instead of 3-cycle imul (positive imm cannot make -0).
                 uint8_t sib = imm == 3 ? 0x40 : (imm == 5 ? 0x80 : 0xc0);
                 byte(a, 0x8d); byte(a, 0x04); byte(a, sib);
                 return 1;
             }
-            if (truncate && op == 2 && imm == 17) {
-                // 2-cycle (eax << 4) + eax instead of 3-cycle imul.
+            if (no_ovf && op == 2 && imm == 17) {
+                // 2-cycle (eax << 4) + eax instead of 3-cycle imul (positive imm cannot make -0).
                 byte(a, 0x41); byte(a, 0x89); byte(a, 0xc1); // mov r9d, eax
                 byte(a, 0xc1); byte(a, 0xe0); byte(a, 4);    // shl eax, 4
                 byte(a, 0x41); byte(a, 0x03); byte(a, 0xc1); // add eax, r9d
                 return 1;
             }
             byte(a, 0x6b); byte(a, 0xc0); byte(a, imm); // imul eax, eax, imm8
-            if (!truncate) {
-                exit_if(a, 0x80);
-                if (op == 2 && !positive_factor) {
-                    byte(a, 0x85); byte(a, 0xc0); exit_if(a, 0x84);
-                }
+            if (!no_ovf) exit_if(a, 0x80);
+            if (op == 2 && !discard_neg_zero && !positive_factor) {
+                byte(a, 0x85); byte(a, 0xc0); exit_if(a, 0x84);
             }
             return 1;
         }
@@ -192,28 +190,27 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate, int posi
     default: return 0;
     }
     byte(a, rm);
-    if (truncate) return 1;
-    if (op <= 3) exit_if(a, 0x80); // jo
-    // If one operand is a strictly positive literal, a zero result
-    // (after the overflow guard) must be +0: tagged ints exclude -0.
-    if (op == 2 && !positive_factor) {
+    if (!no_ovf && op <= 3) exit_if(a, 0x80); // jo
+    // Unless JS discards -0 (bitwise consumer) or operand signs prove +0,
+    // exit on a zero product so the interpreter can materialize -0.
+    if (op == 2 && !discard_neg_zero && !positive_factor) {
         byte(a, 0x85); byte(a, 0xc0); exit_if(a, 0x84); // test eax,eax; jz
     }
     return 1;
 }
 
-static int binary_imm32(Assembler *a, unsigned op, uint32_t imm, int truncate) {
+static int binary_imm32(Assembler *a, unsigned op, uint32_t imm, int no_ovf, int discard_neg_zero, int x_nonneg) {
     if (op == 0 || op == 1 || op == 9 || op == 10 || op == 11) {
         static const uint8_t opc[12] = {0x05, 0x2d, 0, 0, 0, 0, 0, 0, 0, 0x25, 0x0d, 0x35};
         byte(a, opc[op]); word(a, imm);
-        if (!truncate && op <= 1) exit_if(a, 0x80);
+        if (!no_ovf && op <= 1) exit_if(a, 0x80);
         return 1;
     }
     if (op == 2 || op == 3) {
         byte(a, 0x69); byte(a, 0xc0); word(a, imm); // imul eax, eax, imm32
-        if (!truncate) {
-            exit_if(a, 0x80);
-            if (op == 2 && imm == 0) { byte(a, 0x85); byte(a, 0xc0); exit_if(a, 0x84); }
+        if (!no_ovf) exit_if(a, 0x80);
+        if (op == 2 && !discard_neg_zero && imm == 0 && !x_nonneg) {
+            byte(a, 0x85); byte(a, 0xc0); exit_if(a, 0x84);
         }
         return 1;
     }
@@ -689,12 +686,16 @@ static int emit_flow(Assembler *a, Flow *f, const uint32_t *ops, size_t count, u
                 byte(a, 0xf7); byte(a, 0xd8); // neg eax (safe: lo[y] > INT32_MIN && no_ovf)
                 eop = 0;
             }
-            int trunc_or_safe = (eop <= 2 && (flow_wrap(f, ops, i) || f->no_ovf[i]));
-            int pos_f = (x > 128 || y > 128 || (is_fused_lit(f, x) && (ops[x - FIRST] >> 8) > 0) ||
-                ((x < SLOTS && f->lo[x] >= 0) && (y < SLOTS && f->lo[y] >= 0)));
+            int wrap = (eop <= 2 && flow_wrap(f, ops, i));
+            int no_ovf = (eop <= 2 && (wrap || f->no_ovf[i]));
+            int pos_f = (x > 128 || y > 128 ||
+                (is_fused_lit(f, x) && (ops[x - FIRST] >> 8) > 0) ||
+                (is_fused_lit(f, y) && (ops[y - FIRST] >> 8) > 0) ||
+                ((x < SLOTS && f->lo[x] >= 0) && (y < SLOTS && f->lo[y] >= 0)) ||
+                x == y);
             if (is_fused_lit(f, x)) {
-                if (!binary_imm32(a, eop, ops[x - FIRST] >> 8, trunc_or_safe)) return 0;
-            } else if (!binary(a, eop, reg_of(f, x), trunc_or_safe, pos_f)) return 0;
+                if (!binary_imm32(a, eop, ops[x - FIRST] >> 8, no_ovf, wrap, y < SLOTS && f->lo[y] >= 0)) return 0;
+            } else if (!binary(a, eop, reg_of(f, x), no_ovf, wrap, pos_f)) return 0;
         } else {
             int need_load_x = !(x >= FIRST && x < 128 && (size_t)(x - FIRST) == last_eax_op);
             if (last_eax_op == (size_t)-1 && a->elem_in_eax && x == 2) need_load_x = 0;
@@ -771,11 +772,18 @@ static int emit_flow(Assembler *a, Flow *f, const uint32_t *ops, size_t count, u
                         byte(a, 0x44); byte(a, 0x89); byte(a, 0xd8); // mov eax,r11d
                     }
                 }
-            } else if (is_fused_lit(f, y)) {
-                if (!binary_imm32(a, op, ops[y - FIRST] >> 8, op <= 2 && (flow_wrap(f, ops, i) || f->no_ovf[i]))) return 0;
-            } else if (!binary(a, op, reg_of(f, y), op <= 2 && (flow_wrap(f,ops,i) || f->no_ovf[i]),
-                x>128 || y>128 || (is_fused_lit(f, x) && (ops[x - FIRST] >> 8) > 0) ||
-                ((x < SLOTS && f->lo[x] >= 0) && (y < SLOTS && f->lo[y] >= 0)))) return 0;
+            } else {
+                int wrap = (op <= 2 && flow_wrap(f, ops, i));
+                int no_ovf = (op <= 2 && (wrap || f->no_ovf[i]));
+                int pos_f = (x > 128 || y > 128 ||
+                    (is_fused_lit(f, x) && (ops[x - FIRST] >> 8) > 0) ||
+                    (is_fused_lit(f, y) && (ops[y - FIRST] >> 8) > 0) ||
+                    ((x < SLOTS && f->lo[x] >= 0) && (y < SLOTS && f->lo[y] >= 0)) ||
+                    x == y);
+                if (is_fused_lit(f, y)) {
+                    if (!binary_imm32(a, op, ops[y - FIRST] >> 8, no_ovf, wrap, x < SLOTS && f->lo[x] >= 0)) return 0;
+                } else if (!binary(a, op, reg_of(f, y), no_ovf, wrap, pos_f)) return 0;
+            }
         }
 store_slot:
         if (op != KEEP) last_eax_op = i;
@@ -1803,7 +1811,8 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
             uint8_t x = ops[i] >> 8, y = ops[i] >> 16;
             if (!i || x != FIRST + i - 1) load(&a, x, 0);
             unsigned op = ops[i] & 255;
-            if (!binary(&a, op, y, op <= 2 && truncates(ops, count, i), x > 128 || y > 128)) return NULL;
+            int trunc = (op <= 2 && truncates(ops, count, i));
+            if (!binary(&a, op, y, trunc, trunc, x > 128 || y > 128)) return NULL;
             if (used & (1u << (FIRST + i))) {
                 byte(&a, 0x89); byte(&a, 0x87); word(&a, (FIRST + i) * 8);
             }

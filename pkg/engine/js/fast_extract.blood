@@ -575,6 +575,13 @@ priv fn eval_rx_capture(mut rt: Runtime, info: Func, env: Value, r_cnt: u32, s: 
     if rt.class_of(re) != CLASS_REGEXP || !array_index_clean(rt) { return Factor {} }
     let ex_key = rt.sites[info.first_site + (rt.code[s + 1] >> 24)].key
     if ex_key != js.sym.EXEC || !ordinary_exec(rt, re) { return Factor {} }
+    // RegExpBuiltinExec always coerces lastIndex via ToLength even for non-global/non-sticky RegExps.
+    let re_shape = rt.shape_of(re.ix())
+    if rt.shapes[re_shape].count == 0 || rt.heap[re.ix()] & HF_LAZY != 0 { return Factor {} }
+    let lp = rt.prop_at(re_shape, 0)
+    if lp.key != js.sym.LAST_INDEX.bits || lp.flags & ACCESSOR != 0 { return Factor {} }
+    let lv = rt.val(rt.slot_at(re.ix(), re_shape, lp.slot))
+    if !lv.is_int() || lv.as_int() < 0 { return Factor {} }
     let slot = rx_cached_slot(rt, re)
     if slot >= RX_KEPT { return Factor {} }
     if rt.regexp_cache.programs[slot].program.flags.global ||

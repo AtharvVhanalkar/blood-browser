@@ -518,8 +518,11 @@ pub fn dom_sum_labels_slice(mut rt: js.Runtime, list_v: js.Value, n: u32, slice_
         let ck = rt.host.doc.nodes[fc.ix].kind
         if !(ck is .Text | .CData) { return (false, 0) }
         let tb = std.bytes.of_str(rt.host.doc.nodes[fc.ix].text)
-        if slice_start.to_u64() > tb.len() { return (false, 0) }
-        let (ok, v) = parse_ascii_int(tb[slice_start.to_u64()..])
+        let cut = slice_start.to_u64()
+        if cut > tb.len() { return (false, 0) }
+        // JS slice_start counts UTF-16 code units; only equal to UTF-8 byte offset when prefix is ASCII.
+        for k in 0u64..cut { if tb[k] >= 128u8 { return (false, 0) } }
+        let (ok, v) = parse_ascii_int(tb[cut..])
         if !ok { return (false, 0) }
         sum += v
     }

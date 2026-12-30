@@ -101,4 +101,6 @@ test "fast_extract soundness: deopt on getters, setters, overrides, aliased obje
     verify_script("(()=>{ const r=/a/; r.lastIndex={valueOf(){throw 9}}; try { r[Symbol.replace](\"a\",\"b\"); return \"no-throw\" } catch (e) { return \"err:\"+e } })()", "err:9")?
     // Folded DSE outer loop reading captured outer inputs (offset + extra)
     verify_script("(()=>{ \"use strict\"; const a=[10,20,30],n=3,b=a.slice(),offset=7,extra=5; function inner(s){let t=0;for(let i=0;i<n;i++)b[i]=a[i]+s;for(let i=0;i<n;i++)t+=b[i];return t} function run(k){let acc=0;for(let i=0;i<k;i++)acc=(acc+inner(i+offset)+extra)|0;return acc} return run(40)+\":\"+b[2] })()", "5780:76")?
+    // Warmed RegExp capture loop must still coerce re.lastIndex via ToLength
+    verify_script("(()=>{ \"use strict\"; const t=[\"SALE-1234 Paris\",\"FARE-5678 Oslo\"],n=2,re=/^([A-Z]+)-(\\d+) /; function run(s){let total=0;for(let i=0;i<n;i++)total+=Number(re.exec(t[i])[2])+s;return total} const warm=run(0); re.lastIndex={valueOf(){throw 11}}; try { run(1); return \"no-throw:\"+warm } catch (e) { return warm+\":err:\"+e } })()", "6912:err:11")?
 }

@@ -275,6 +275,65 @@ int main(void) {
         assert((uint32_t)data[0] == 123);
         bb_kernel_free(np);
     }
+    // Mode 5 TRANSFORM: (x & 1) * (-3) has no_ovf==1 (range [-3, 3]) and MUST exit on 0 * (-3) for -0,
+    // while succeeding on 1 * (-3) == -3; wrapped 0 * (-3) | 0 must stay native and yield 0.
+    {
+        uint32_t neg0_ops[2] = {
+            9u | (2u << 8) | (129u << 16), // t0 = elem & 1 (range [0, 1], so t0 * lane3 has no_ovf == 1 over all int32)
+            2u | (11u << 8) | (3u << 16),
+        };
+        // Specifically test f->no_ovf == 1: (elem & 0) * lane3 has exact range [0, 0] (no_ovf == 1)
+        // yet mathematically produces -0 when lane3 < 0, so it MUST exit.
+        uint32_t noovf_neg0_ops[2] = {
+            9u | (2u << 8) | (128u << 16),
+            2u | (11u << 8) | (3u << 16),
+        };
+        uint8_t *kneg = bb_kernel_build(noovf_neg0_ops, 2, 5);
+        assert(kneg != NULL);
+        data[0] = 0;
+        data[3] = (uint64_t)(uint32_t)(-3);
+        for (int i = 0; i < 4; ++i) data[32 + i] = tag | (uint32_t)(i + 1);
+        assert(bb_kernel_run(kneg, data, 4128, 4, 0) == 0);
+        bb_kernel_free(kneg);
+
+        // (elem & 1) * (lane3) with lane3 = -3: non-zero product succeeds (-3), zero product exits (-0).
+        uint8_t *kneg1 = bb_kernel_build(neg0_ops, 2, 5);
+        assert(kneg1 != NULL);
+        data[0] = 0;
+        data[3] = (uint64_t)(uint32_t)(-3);
+        data[32] = tag | 1u;
+        assert(bb_kernel_run(kneg1, data, 4128, 1, 0) == 1);
+        assert((int32_t)data[32] == -3);
+        data[0] = 0;
+        data[32] = tag | 0u;
+        assert(bb_kernel_run(kneg1, data, 4128, 1, 0) == 0);
+        bb_kernel_free(kneg1);
+
+        // 0 * lane3 without | 0 exits; 0 * lane3 | 0 discards -0 and stays native (0).
+        uint32_t zero_ops[1] = {
+            2u | (128u << 8) | (3u << 16),
+        };
+        uint8_t *kzero = bb_kernel_build(zero_ops, 1, 5);
+        assert(kzero != NULL);
+        data[0] = 0;
+        data[3] = (uint64_t)(uint32_t)(-3);
+        for (int i = 0; i < 4; ++i) data[32 + i] = tag | (uint32_t)(i + 1);
+        assert(bb_kernel_run(kzero, data, 4128, 4, 0) == 0);
+        bb_kernel_free(kzero);
+
+        uint32_t wrap_ops[2] = {
+            2u | (128u << 8) | (3u << 16),
+            10u | (11u << 8) | (128u << 16),
+        };
+        uint8_t *kwrap = bb_kernel_build(wrap_ops, 2, 5);
+        assert(kwrap != NULL);
+        data[0] = 0;
+        data[3] = (uint64_t)(uint32_t)(-3);
+        for (int i = 0; i < 4; ++i) data[32 + i] = tag | (uint32_t)(i + 1);
+        assert(bb_kernel_run(kwrap, data, 4128, 4, 0) == 1);
+        assert((int32_t)data[32] == 0 && (int32_t)data[35] == 0);
+        bb_kernel_free(kwrap);
+    }
     puts("native integer kernels passed");
     return 0;
 #endif

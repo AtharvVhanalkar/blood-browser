@@ -173,7 +173,16 @@ function strings(n){
   out.push(String(holder.call.call('x-y','-')[1]));
   return JSON.stringify(out);
 }
-for(const f of [arrays,loops,guards,strings])exercise(f,89);
+function negZeroMap(n){
+  "use strict";
+  const a=Array.from({length:n},(_,i)=>i+1);
+  const neg=-3;
+  function run(){ return a.map(x=>x&0).map(x=>x*neg); }
+  for(let t=0;t<10;t++)run();
+  const r=run();
+  return JSON.stringify([r.length,Object.is(r[0],-0),Object.is(r[n-1],-0),1/r[0]===-Infinity]);
+}
+for(const f of [arrays,loops,guards,strings,negZeroMap])exercise(f,89);
 for(const n of [257,513,1027]){exercise(arrays,n);exercise(loops,n)}
 for(const n of [89,254,320,321]){
   exercise(arrays,n,300);
