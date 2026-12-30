@@ -255,6 +255,8 @@ priv fn pending_geometry(h:Host) -> bool {
 
 priv fn read_offset_parent(mut h:Host,n:base.NodeId) -> base.NodeId {
     if !pending_geometry(h) { return offset_parent(mut h,n) }
+    if h.view.parent != NO_SLOT { sync_frame_viewport(mut h) }
+    phone_fit(mut h)
     let clean = !h.view.layout_dirty && h.view.styled && !h.view.sheets_dirty && h.cssom.anims.is_empty()
     h.ensure_style()
     let id = style_of(h,n)
@@ -340,6 +342,8 @@ priv fn local_height(mut h:Host,n:base.NodeId,id:u32) -> Option<f32> {
 
 priv fn read_offset_extent(mut h:Host,n:base.NodeId,width:bool) -> i32 {
     if pending_geometry(h) {
+        if h.view.parent != NO_SLOT { sync_frame_viewport(mut h) }
+        phone_fit(mut h)
         let clean = !h.view.layout_dirty && h.view.styled && !h.view.sheets_dirty && h.cssom.anims.is_empty()
         h.ensure_style()
         let id = style_of(h,n)

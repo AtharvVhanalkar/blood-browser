@@ -53,3 +53,12 @@ test "phone: a viewport that a script adds counts, media queries see the layout,
     let _ = q.set_content("<meta name=viewport content='width=500'>x", "https://desk.test/")
     assert q.evaluate("innerWidth + ',' + visualViewport.scale")? == "\"320,1\""
 }
+
+test "first offsetWidth read on an emulated phone resolves the phone viewport before media queries" {
+    let p = phone_page(
+        "<style>#box{width:100px}@media (min-width:600px){#box{width:200px}}</style>",
+        "<div id=box>x</div><script>window.firstWidth = document.getElementById('box').offsetWidth</script>",
+    )?
+    defer p.close()
+    assert p.evaluate("String(window.firstWidth)")? == "\"200\""
+}
