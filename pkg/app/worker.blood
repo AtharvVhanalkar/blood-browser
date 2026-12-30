@@ -10,6 +10,8 @@ pub const WORKER_ARG: str = "__worker"
 /// descriptor numbers.
 pub shareable extern service Sys {
     @target(os: "windows")
+    fn check_updates() -> i32 = "blood_windows_update";
+    @target(os: "windows")
     fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain";
     @target(os: "linux")
     fn parent_pid() -> i32 = "getppid";

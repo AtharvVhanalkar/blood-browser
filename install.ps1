@@ -4,6 +4,7 @@ param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Blood Browser'),
     [string]$Version,
     [string]$FromDirectory,
+    [ValidateSet('auto','off')][string]$UpdateMode,
     [switch]$AddToPath,
     [switch]$Uninstall
 )
@@ -15,6 +16,8 @@ $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 if ($AddToPath -and $InstallDir.Contains(';')) { throw 'PATH entries cannot contain semicolons.' }
 $asset = 'blood-browser-windows-x64.exe'
 $target = Join-Path $InstallDir 'blood-browser.exe'
+$receipt = Join-Path $InstallDir '.blood-browser-auto'
+if ($PSBoundParameters.ContainsKey('Version') -or $PSBoundParameters.ContainsKey('FromDirectory')) { $UpdateMode = 'off' }
 if ($PSBoundParameters.ContainsKey('Version') -and $Version -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { throw '-Version needs a release tag, such as v1.2.3.' }
 $release = if ($PSBoundParameters.ContainsKey('Version')) { "download/$Version" } else { 'latest/download' }
 $base = "https://github.com/context-dot-dev/blood-browser/releases/$release"
@@ -25,6 +28,7 @@ if ($Uninstall) {
     if ([IO.File]::Exists($target)) {
         Remove-Item -Force -LiteralPath $target
         $removedBrowser = $true
+        if ([IO.File]::Exists($receipt)) { [IO.File]::Delete($receipt) }
         $notices = Join-Path $InstallDir 'NOTICES.txt'
         if ([IO.File]::Exists($notices)) { Remove-Item -Force -LiteralPath $notices }
         if ([IO.Directory]::Exists($InstallDir) -and -not (Get-ChildItem -Force -LiteralPath $InstallDir)) { Remove-Item -LiteralPath $InstallDir }
@@ -59,12 +63,14 @@ try {
         if ($FromDirectory) {
             Copy-Item -LiteralPath (Join-Path $FromDirectory $file) -Destination $path
         } else {
-            Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $path
+            Invoke-WebRequest -TimeoutSec 300 -UseBasicParsing -Uri "$base/$file" -OutFile $path
         }
     }
     $sums = Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS')
+    $hashes = @{}
     foreach ($file in @($asset, 'NOTICES.txt')) {
         $hash = (Get-FileHash -LiteralPath (Join-Path $stage $file) -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hashes[$file] = $hash
         if ($sums -notcontains "$hash  $file") { throw "SHA-256 mismatch for $file" }
     }
     $exe = Join-Path $stage $asset
@@ -73,12 +79,36 @@ try {
         throw 'The new browser could not start. Check that the processor supports x86-64-v3.'
     }
     if ($PSBoundParameters.ContainsKey('Version') -and $installed -ne "blood-browser $($Version.Substring(1))") { throw "This is $installed, not $Version." }
-    [IO.File]::Copy((Join-Path $stage 'NOTICES.txt'), (Join-Path $InstallDir 'NOTICES.txt'), $true)
+    $notices = Join-Path $InstallDir 'NOTICES.txt'
+    foreach ($path in @($target, $notices, $receipt)) {
+        if ((Test-Path -LiteralPath $path) -and
+            ([IO.File]::GetAttributes($path) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
+            throw "Not a regular file: $path"
+        }
+    }
+    # Never infer consent from a directory or name alone.
+    if (!$UpdateMode -and [IO.File]::Exists($receipt) -and [IO.File]::Exists($target) -and [IO.File]::Exists($notices)) {
+        $old = [IO.File]::ReadAllText($receipt)
+        if ($old -eq "$((Get-FileHash -LiteralPath $target).Hash) $((Get-FileHash -LiteralPath $notices).Hash)") { $UpdateMode = 'auto' }
+    }
+    if ($UpdateMode -eq 'auto') {
+        $next = Join-Path $stage 'receipt'
+        [IO.File]::WriteAllText($next, "$($hashes[$asset]) $($hashes['NOTICES.txt'])", [Text.Encoding]::ASCII)
+        [IO.File]::SetLastWriteTimeUtc($next, [DateTime]::UtcNow.AddDays(-2))
+    }
+    # An active updater denies deletion: abort before changing either file.
+    if ([IO.File]::Exists($receipt)) { [IO.File]::Move($receipt, (Join-Path $stage 'old-receipt')) }
+    [IO.File]::Copy((Join-Path $stage 'NOTICES.txt'), $notices, $true)
     if ([IO.File]::Exists($target)) {
         [IO.File]::Replace($exe, $target, (Join-Path $stage 'previous.exe'))
     } else {
         [IO.File]::Move($exe, $target)
     }
+    if ($UpdateMode -eq 'auto') { [IO.File]::Move($next, $receipt) }
+} catch {
+    $previous = Join-Path $stage 'old-receipt'
+    if ([IO.File]::Exists($previous) -and ![IO.File]::Exists($receipt)) { [IO.File]::Move($previous, $receipt) }
+    throw
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $stage
 }
