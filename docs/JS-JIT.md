@@ -88,7 +88,7 @@ or general improvements to built-ins.
   generated code, no heap pointer or property cache in native code.
   Inputs, including captured values, are read again for every batch.
 * The Linux backend in `pkg/jsjit/kernel.c` validates the whole arithmetic
-  program (at most 20 operations), emits only fixed instruction forms and
+  program (at most 20 operations, or 56 for integer flows), emits only fixed instruction forms and
   resolves bounded internal jumps. No JS bytes are executed. Code is written
   once into a private non-executable mapping and published read/execute only,
   never RWX. A failed allocation/protection change leaves the interpreter
@@ -122,11 +122,50 @@ or general improvements to built-ins.
   or run arbitrary callbacks do not benefit from this outer optimization.
   A batch cost divided by its count isn't the latency of an isolated call.
 
+## Guarded integer flows and text
+
+* Longer integer reductions can lower bounded forward conditions, a
+  conditional skip, nonnegative remainder by a positive literal and
+  immediately narrowed positive division. A failed arithmetic guard,
+  even on an eagerly computed selection arm, discards the whole private
+  packet. No indirect jumps, generated calls or JS heap access. The only
+  extra jump skips to a fixed end-of-element path.
+* A strict synchronous chain of dense maps and at most one filter
+  can execute as one integer transform when the intermediate arrays are
+  private. Verify live receiver, native methods, callback code, captured
+  cells, constructor and species. Keep the final array unless an entire
+  scalar reduction through return proves that it too cannot escape.
+  Body effects, unsupported fields, side exits and observable species
+  fall back to ordinary execution. Account for the original callback
+  ticks, native polls and loop latches even without those allocations.
+* Once promoted, small flows (at most 512 lanes) with a proven
+  explicitly narrowed affine recurrence can instead evaluate independent
+  operators in 48-element columns in the existing packet. These are
+  **local folds**, not native iterations. Materialized chains up to
+  320 lanes can also use those columns, staging the outputs beyond
+  the columns until the last guard succeeds. As before all live inputs
+  are reread at each entry. Preserving store or call order is mandatory.
+* Flat text prefix tests can compare a short pattern a word at a time.
+  Case folding still validates the complete ASCII receiver. Guarded
+  string accumulations use at most the current fuel window; the local
+  counter includes these elements. A private split can produce just the
+  requested field, but an out-of-range lookup still uses a real array.
+  CLI timings also report elided splits and appended strings. The dense
+  JSON writer uses one shape only within the call and returns to generic
+  serialization on any unsupported record.
+
+* Nested integer pipelines (mode 6) lower an outer counted loop calling
+  a guarded inner flow (`pipeline.fused`, `pipeline.chain`, `array.xor`,
+  `array.filter`) into one x86-64 kernel. When CPUID + XGETBV report
+  AVX2 support and 64-bit interval range analysis proves all inner
+  operations overflow-free over `[-2^20, 2^20]`, the kernel executes an
+  8-wide AVX2 loop with automatic runtime fallback to scalar x86-64 for
+  out-of-range inputs and scalar tails.
+
 A small emitter instead of a general compiler such as Cranelift keeps the
 build within the existing toolchain and the input language narrow. The
 trade-offs are a single backend, little control flow, a worker and snapshot
-cost, and little benefit to cold or highly dynamic code. Many JS workloads
-are still faster in Chromium.
+cost, and little benefit to cold or highly dynamic code.
 
 ## Check a release build
 
@@ -135,6 +174,7 @@ tests/jsjit/check.sh
 node tests/jsjit/execution.mjs "$BROWSER" --require-native
 node tests/jsjit/affine.mjs "$BROWSER" --require-native
 node tests/jsjit/arrays.mjs "$BROWSER" --require-native
+node tests/jsjit/flow.mjs "$BROWSER" --require-native
 python3 -B tests/jsjit/assignments.py "$BROWSER" --require-native
 npm ci --prefix tests/cdp
 node tests/jsjit/checkpoint.mjs "$BROWSER"
@@ -143,7 +183,7 @@ node tests/jsjit/pages.mjs "$BROWSER" --require-native
 taskset -c 0-3 node bench/js/jit.mjs "$BEFORE" "$BROWSER" "$FULL_CHROME" 8
 ```
 
-The first five commands also run in Linux integration CI. Use
+The existing CLI, assignment and kernel checks also run in Linux integration CI. Use
 `--expect-fallback` instead of `--require-native` on unsupported Linux
 hosts, and omit the native checkpoint test there. The benchmark requires
 a supported host and runs with the setting absent for the automatic arm. The benchmark checks the result

@@ -139,12 +139,26 @@ pub fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> Sta
             // Only private integers are written. No partial result is sent to JS.
             let at: u32 = 0
             let start = packet.data[1].to_u32()
-            while at < packet.n {
-                if packet.deadline != 0 && std.perf.now_ns() >= packet.deadline { break }
-                let n = std.num.min(packet.n-at, 256)
-                packet.data[1] = (if packet.mode == 1 { start.wrapping_sub(at) } else { start.wrapping_add(at) }).to_u64()
-                if Native.run(pages[packet.slot - 1], mut packet.data[..], n, at) != 1 { break }
-                at += n
+            if packet.mode == 6 {
+                let inner_len = packet.data[2].to_u32()
+                let step = if inner_len == 0 || inner_len > BATCH { 0u32 } else { std.num.max(1u32, std.num.min(256u32, 65536u32 / inner_len)) }
+                if step != 0 {
+                    while at < packet.n {
+                        if packet.deadline != 0 && std.perf.now_ns() >= packet.deadline { break }
+                        let n = std.num.min(packet.n - at, step)
+                        packet.data[1] = start.wrapping_add(at).to_u64()
+                        if Native.run(pages[packet.slot - 1], mut packet.data[..], n, 0) != 1 { break }
+                        at += n
+                    }
+                }
+            } else {
+                while at < packet.n {
+                    if packet.deadline != 0 && std.perf.now_ns() >= packet.deadline { break }
+                    let n = std.num.min(packet.n-at, 256)
+                    packet.data[1] = (if packet.mode == 1 { start.wrapping_sub(at) } else { start.wrapping_add(at) }).to_u64()
+                    if Native.run(pages[packet.slot - 1], mut packet.data[..], n, at) != 1 { break }
+                    at += n
+                }
             }
             packet.ok = at == packet.n
             if packet.ok { stats.iterations += packet.n.to_u64() } else { stats.exits += 1 }
@@ -166,7 +180,8 @@ pub fn Ticket.current(t: Ticket, p: Port) -> bool { t.owner == p.id }
 pub fn Ticket.ready(t: Ticket, p: Port) -> bool { t.slot != 0 && t.current(p) }
 
 pub fn execute(p: Port, mut ticket: Ticket, ops: [u32], mode: u32, mut data: Vec<u64>, n: u32, deadline: u64 = 0) -> bool {
-    if n == 0 || n > BATCH || data.len() != WORDS || ops.is_empty() || ops.len() > 20 { return false }
+    let max_n = if mode == 6 { 32768u32 } else { BATCH }
+    if n == 0 || n > max_n || data.len() != WORDS || ops.is_empty() || ops.len() > (if mode == 6 { 80 } else if mode == 4 || mode == 5 { 56 } else { 20 }) { return false }
     let slot = if ticket.ready(p) { ticket.slot } else { 0 }
     let request = Packet { ops: if slot == 0 { ops.to_vec() } else { [] }, mode, slot, owner:p.id, data: std.mem.take(mut data), n, deadline }
     if move p.send.try_send(move request) is .Err(_) { return false }

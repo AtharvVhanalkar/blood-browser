@@ -149,6 +149,132 @@ int main(void) {
     data[0] = 0;
     assert(bb_kernel_run(p, data, 4128, 1, 0) && data[0] == 2);
     bb_kernel_free(p);
+    // Flow: reject bad operands, invalid divisors, duplicate filters
+    // and a quotient not consumed by an immediate ToInt32.
+    uint32_t seq[57] = {op(5,2,130)};
+    assert(!bb_kernel_build(seq,1,4));
+    assert(!bb_kernel_build(seq,57,4));
+    seq[0] = op(4,2,128);
+    assert(!bb_kernel_build(seq,1,4));
+    seq[0] = op(4,2,1);
+    assert(!bb_kernel_build(seq,1,4));
+    seq[0] = op(20,2,1) | (11u<<24);
+    assert(!bb_kernel_build(seq,1,4));
+    seq[0] = seq[1] = op(22,2,0);
+    assert(!bb_kernel_build(seq,3,5));
+    seq[1] = op(0,11,2);
+    assert(!bb_kernel_build(seq,2,5));
+    // Keep x % 5 != 0, select x>7 ? x+1 : 2048, divide by 3
+    // and narrow. Verify live spills across the select, plus tags.
+    seq[0] = op(4,2,133);
+    seq[1] = op(15,11,128);
+    seq[2] = op(22,12,0);
+    seq[3] = op(18,2,135);
+    seq[4] = op(0,2,129);
+    seq[5] = 21u | (2048u<<8);
+    seq[6] = op(20,15,16) | (14u<<24);
+    seq[7] = op(5,17,131);
+    seq[8] = op(10,18,128);
+    p = bb_kernel_build(seq,9,5);
+    assert(p);
+#if defined(__linux__) && defined(__x86_64__)
+    assert(permissions(p)==5);
+#endif
+    const uint64_t tag = 0xfff9000000000000ull;
+    data[0] = 0;
+    for (unsigned i=0;i<513;i++) data[32+i]=tag+i;
+    assert(bb_kernel_run(p,data,4128,256,0));
+    assert(bb_kernel_run(p,data,4128,256,256));
+    assert(bb_kernel_run(p,data,4128,1,512));
+    assert(data[0]==410);
+    for (unsigned i=0;i<513;i++) {
+        if (i%5==0) assert(data[32+i]>>32==0);
+        else assert(data[32+i]==tag+(i>7?i+1:2048)/3);
+    }
+    data[32]=tag+UINT32_MAX;
+    assert(!bb_kernel_run(p,data,4128,1,0));
+    data[32]=tag+INT32_MAX;
+    assert(!bb_kernel_run(p,data,4128,1,0));
+    data[32]=0;
+    assert(!bb_kernel_run(p,data,4128,1,0));
+    bb_kernel_free(p);
+    seq[9] = op(2,0,131);
+    seq[10] = op(0,20,19);
+    seq[11] = op(10,21,128);
+    p = bb_kernel_build(seq,12,4);
+    assert(p);
+    uint32_t expected = 0;
+    data[31]=0;
+    data[0]=0;
+    for (unsigned i=0;i<256;i++) {
+        data[32+i]=tag+i;
+        if (i%5) expected = expected * 3u + (i>7?i+1:2048)/3;
+    }
+    assert(bb_kernel_run(p,data,4128,256,0) && data[0]==expected && data[31]==204);
+    bb_kernel_free(p);
+    // Mode 6 NESTED: AVX2 8-wide SIMD + runtime scalar fallback + elem reuse + overflow.
+    {
+        // Inner: keep x % 5 != 0; t = (x > 10 ? 10 : x) + lane3; y = (t / 3) | 0; acc = (acc * 3 + y) | 0
+        // Outer: arg = turn & 7; out = (out * 17 + inner) | 0
+        uint32_t prog[18];
+        size_t n = 0;
+        // outer_n=4, inner_n=12, arg_src=11, call_at=1, arg_lane=3, init_src=0
+        prog[n++] = 4u | (12u << 8) | (11u << 16) | (1u << 24);
+        prog[n++] = 3u | (0u << 8);
+        prog[n++] = op(9, 1, 135);        // 11: turn & 7
+        prog[n++] = op(2, 0, 145);        // 12: out * 17
+        prog[n++] = op(0, 12, 2);         // 13: + inner
+        prog[n++] = op(10, 13, 128);      // 14: | 0
+        // Inner ops (12):
+        prog[n++] = op(4, 2, 133);        // 11: x % 5
+        prog[n++] = op(15, 11, 128);      // 12: != 0
+        prog[n++] = op(22, 12, 0);        // 13: KEEP
+        prog[n++] = op(18, 2, 138);       // 14: x > 10
+        prog[n++] = op(20, 138, 2) | (14u << 24); // 15: min(x, 10)
+        prog[n++] = op(0, 15, 3);         // 16: + arg
+        prog[n++] = op(5, 16, 131);       // 17: / 3
+        prog[n++] = op(10, 17, 128);      // 18: | 0
+        prog[n++] = op(11, 18, 2);        // 19: ^ x (reuses elem after ymm0 clobber!)
+        prog[n++] = op(2, 0, 131);        // 20: acc * 3
+        prog[n++] = op(0, 20, 19);        // 21: + t
+        prog[n++] = op(10, 21, 128);      // 22: | 0
+        void *np = bb_kernel_build(prog, n, 6);
+        assert(np);
+        // Test both in-range (AVX2) and out-of-range (> 2^20, scalar fallback) across lengths 1, 7, 8, 17, 25.
+        const unsigned lens[5] = { 1, 7, 8, 17, 25 };
+        for (int mode_hi = 0; mode_hi < 2; ++mode_hi) {
+            for (int li = 0; li < 5; ++li) {
+                unsigned ilen = lens[li];
+                for (unsigned i = 0; i < ilen; ++i) {
+                    int32_t v = mode_hi ? (2000000 + (int32_t)(i * 13)) : (int32_t)(i * 3 + 1);
+                    data[32 + i] = tag | (uint32_t)v;
+                }
+                data[0] = 0; data[1] = 0; data[2] = ilen; data[31] = 0;
+                assert(bb_kernel_run(np, data, 4128, 10, 0));
+                uint32_t exp_out = 0, exp_kept = 0;
+                for (unsigned t = 0; t < 10; ++t) {
+                    int32_t arg = (int32_t)(t & 7u);
+                    uint32_t acc = 0;
+                    for (unsigned i = 0; i < ilen; ++i) {
+                        int32_t x = mode_hi ? (2000000 + (int32_t)(i * 13)) : (int32_t)(i * 3 + 1);
+                        if (x % 5 == 0) continue;
+                        exp_kept++;
+                        int32_t m = x > 10 ? 10 : x;
+                        int32_t y = ((m + arg) / 3) ^ x;
+                        acc = acc * 3u + (uint32_t)y;
+                    }
+                    exp_out = exp_out * 17u + acc;
+                }
+                assert((uint32_t)data[0] == exp_out && (uint32_t)data[31] == exp_kept);
+            }
+        }
+        // Negative dividend must exit cleanly (mode 6 returns 0 without committing outer acc).
+        for (unsigned i = 0; i < 16; ++i) data[32 + i] = tag | (uint32_t)(i == 9 ? -7 : (int32_t)(i + 1));
+        data[0] = 123; data[1] = 0; data[2] = 16; data[31] = 0;
+        assert(!bb_kernel_run(np, data, 4128, 4, 0));
+        assert((uint32_t)data[0] == 123);
+        bb_kernel_free(np);
+    }
     puts("native integer kernels passed");
     return 0;
 #endif
