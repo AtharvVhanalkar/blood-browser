@@ -55,6 +55,19 @@ $null = New-Module {
                 $commands[$Matches[1]] = $line.Trim() -replace '\s+', ' '
             }
         }
+        # Versions up to 0.1.12 have no sections. They list commands and descriptions in the first paragraph:
+        #   html: page markup; text: plain text
+        #   tables --format json|csv; run FILE.js: execute a page script
+        if (-not $commands.Count) {
+            foreach ($line in Read-Help $Exe '--help') {
+                if (-not $line.Trim()) { break }
+                foreach ($entry in $line.Trim() -split ';\s+') {
+                    if ($entry -cmatch '^([a-z][a-z-]*)(:| --| [A-Z]\S*:)' -and -not $commands.Contains($Matches[1])) {
+                        $commands[$Matches[1]] = $entry
+                    }
+                }
+            }
+        }
         $commands
     }
 
