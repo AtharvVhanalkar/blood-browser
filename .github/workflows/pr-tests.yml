@@ -193,13 +193,15 @@ jobs:
     name: PR tests
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [integration, validate]
+    needs: [integration, validate, update-helper]
     if: always()
     steps:
       - name: Require every test gate
         env:
           INTEGRATION: ${{ needs.integration.result }}
+          UPDATE_HELPER: ${{ needs['update-helper'].result }}
           VALIDATE: ${{ needs.validate.result }}
         run: |
           test "$INTEGRATION" = success
           test "$VALIDATE" = success
+          test "$UPDATE_HELPER" = success
