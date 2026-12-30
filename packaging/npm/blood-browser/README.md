@@ -17,7 +17,7 @@ As an MCP server for Claude Code, Codex or Cursor:
 claude mcp add blood-browser -- npx -y @context-dot-dev/blood-browser@latest mcp
 ```
 
-For reproducible runs, replace `@latest` with an exact published version, such as `@0.1.1`.
+For reproducible runs, replace `@latest` with an exact published version, such as `@0.1.13`.
 
 Or install the command once: `npm install -g @context-dot-dev/blood-browser`, then `blood-browser --help`.
 

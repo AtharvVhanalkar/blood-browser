@@ -25,6 +25,16 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/jog-access.yml
 
+  update-helper:
+    # Hosted Ubuntu includes pwsh. The Windows PE is tested in programs.yml.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: pwsh -NoProfile -File packaging/windows/test/update-linux.ps1
+
   integration:
     needs: jog-access
     if: ${{ !cancelled() }}
@@ -85,6 +95,14 @@ jobs:
           ./install.sh build
           test -x "$HOME/.local/bin/blood-browser"
           "$HOME/.local/bin/blood-browser" version
+
+      - name: Test native installer and managed updates offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh packaging/test-install-path.sh
+          sh tests/buildtime/installer.sh
+          python3 packaging/test-update-notice.py "$HOME/.local/bin/blood-browser"
 
       - name: Browser smoke, native WebDriver, and Docker integration
         shell: bash
