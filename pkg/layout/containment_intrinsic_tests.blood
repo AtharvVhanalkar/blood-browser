@@ -33,4 +33,10 @@ test "inline-size containment uses intrinsic fallback widths when shrinking to f
             assert (rect(t,box.ix).w,rect(t,box.ix).h) == (sample.1,sample.2)
         }
     }
+    // The fallback describes the whole box, not each column.
+    d.set_attr(row,base.atom.STYLE,"display:block;width:800px")
+    d.set_attr(box,base.atom.STYLE,"float:left;contain:inline-size;contain-intrinsic-width:300px;column-count:2;column-gap:20px")
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:800.0,h:300.0 } })
+    assert rect(t,box.ix).w == 300.0
 }
