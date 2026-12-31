@@ -613,12 +613,13 @@ pub fn Window_stop(mut rt: js.Runtime) {
     }
     for d in docs {
         rt.host.enter(d)
-        if !rt.host.view.gone && !rt.host.view.retired { stop_document(mut rt.host) }
+        if !rt.host.view.gone && !rt.host.view.retired { rt.host.stop_document() }
     }
     rt.host.enter(at)
 }
 
-priv fn stop_document(mut h: Host) {
+/// Stop the current document's load blockers, preserving API requests and other documents.
+pub fn Host.stop_document(mut h: Host) {
     h.view.refresh = .None
     h.view.declared = .None
     if h.view.phase is .Complete | .Failed | .Empty { return }

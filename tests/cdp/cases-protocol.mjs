@@ -220,6 +220,64 @@ t('buttonless mouse release leaves explicit touches alone', async ({ cdp, eq }) 
   eq((await send('Runtime.evaluate', { expression: 'touches.join()' })).result.value, 'touchstart,touchend');
 });
 
+// Headers and body completion are gated by the test, never by a server timer.
+for (const committed of [false, true]) {
+  t(`Page.stopLoading cancels a document ${committed ? 'after' : 'before'} response headers`, async ({ cdp, eq, ok }) => {
+    const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
+    const requested = deferred(), closed = deferred();
+    const targets = [];
+    let documentResponse, finished = false;
+    const site = http.createServer((req, res) => {
+      if (req.url !== '/document') { res.end('<!doctype html><p>sibling</p>'); return; }
+      documentResponse = res;
+      req.socket.once('close', () => closed.resolve());
+      res.once('finish', () => finished = true);
+      if (committed) {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.flushHeaders();
+        res.write('<!doctype html><body><p>streaming</p>');
+      }
+      requested.resolve();
+    });
+    const within = async promise => {
+      let timer;
+      try { return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('document socket was not cancelled')), 2000);
+      })]); } finally { clearTimeout(timer); }
+    };
+    try {
+      await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+      const base = `http://127.0.0.1:${site.address().port}`;
+      const sibling = await cdp.page(); targets.push(sibling.targetId);
+      await sibling.send('Runtime.evaluate', { expression: 'window.counter = 41; window.saved = { value: 17 }' });
+      const page = await cdp.page(); targets.push(page.targetId);
+      await page.send('Network.enable');
+      await page.send('Page.enable');
+      const url = base + '/document';
+      const navigation = page.send('Page.navigate', { url });
+      await requested.promise;
+      const response = m => m.sessionId === page.sessionId && m.method === 'Network.responseReceived' && m.params.response.url === url;
+      if (committed) {
+        await cdp.waitAny(response);
+        await navigation;
+        await cdp.waitAny(m => m.sessionId === page.sessionId && m.method === 'Page.frameNavigated' && m.params.frame.url === url);
+      } else {
+        ok(!cdp.events.some(response), 'no response headers have arrived');
+      }
+      await page.send('Page.stopLoading');
+      await within(closed.promise);
+      eq(finished, false);
+      if (!committed) eq((await navigation).errorText, 'net::ERR_ABORTED');
+      eq((await sibling.send('Runtime.evaluate', { expression: '[++counter, saved.value]', returnByValue: true })).result.value, [42, 17]);
+    } finally {
+      documentResponse?.end('<p>body finished</p>');
+      site.closeAllConnections();
+      await new Promise(resolve => site.close(resolve));
+      for (const targetId of targets) await cdp.send('Target.closeTarget', { targetId });
+    }
+  });
+}
+
 t('navigation tells its story in order', async ({ cdp, base, eq }) => { const p = await cdp.page(); await p.send('Page.enable'); await p.send('Page.setLifecycleEventsEnabled', { enabled: true }); await p.send('Runtime.enable'); await p.send('Network.enable'); await sleep(50); cdp.events.length = 0; const r = await p.send('Page.navigate', { url: base + '/' }); await cdp.waitAny(m => m.method === 'Page.lifecycleEvent' && m.params.name === 'load' && m.params.loaderId === r.loaderId); const want = ['Network.requestWillBeSent', 'Network.responseReceived', 'Runtime.executionContextsCleared', 'Page.frameNavigated', 'Runtime.executionContextCreated', 'Page.domContentEventFired', 'Page.loadEventFired']; const seen = []; for (const e of cdp.events) if (want.includes(e.method) && !seen.includes(e.method)) seen.push(e.method); eq(seen, want); const q = cdp.events.find(e => e.method === 'Network.requestWillBeSent').params; eq([q.requestId, q.type, q.frameId], [r.loaderId, 'Document', p.targetId]); });
 t('navigation timing is present over CDP after initial, repeat URL, and redirect navigations', async ({ cdp, base, eq, ok }) => {
   const p = await cdp.page();
