@@ -55,6 +55,8 @@ test "CDP page memory rejects out of range and malformed budgets cleanly" {
 }
 
 test "CDP page memory accepts port and pipe launcher budgets" {
+    assert CDP_HELP.contains("256 to 1536, default 768")
+    assert (try driver_config(["--port=0", "--page-memory-mb=256"], "")).is_err()
     for mode in ["--remote-debugging-port=0", "--remote-debugging-pipe"] {
         assert wants_cdp([mode.clone(), "--page-memory-mb=256"])
         assert cdp_config([mode.clone()], "")?.page.memory_limit == 768 * 1_048_576
