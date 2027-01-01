@@ -200,7 +200,7 @@ priv fn page_domain(mut c: Cdp, mut p: web.Page, session: u32, id: i64, method: 
                 nav_failed(mut c, mut p, "net::ERR_ABORTED")
             } else {
                 // After commit the document loader owns the stream, not c.nav.
-                p.host.stop_document()
+                p.host.stop_tree()
             }
         }
         "Page.addScriptToEvaluateOnNewDocument" => {

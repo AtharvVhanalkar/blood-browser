@@ -557,3 +557,53 @@ t('an isolated world can navigate a fragment without a page-world navigation obj
     eq((await p.send('Runtime.evaluate', { expression: 'pageNavigations' })).result.value, method === 'back' ? 1 : method === 'forward' ? 2 : 3);
   }
 });
+
+t('Page.stopLoading ends nested document loads once and keeps API calls alive', async ({ cdp, eq, ok }) => {
+  let release, api, closed = false;
+  const site = http.createServer((req, res) => {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    if (req.url === '/outer') return res.end('<iframe src="/middle"></iframe>');
+    if (req.url === '/middle') return res.end('<iframe src="/inner"></iframe>');
+    if (req.url === '/inner') {
+      res.on('close', () => { closed = true; });
+      release = res;
+      return res.write('<title>First</title><p>early</p>' + ' '.repeat(2048));
+    }
+    if (req.url === '/api') { api = res; return; }
+    res.end('ok');
+  });
+  const p = await cdp.page();
+  try {
+    await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+    await p.send('Page.enable');
+    const js = async expression => (await p.send('Runtime.evaluate', {expression, returnByValue:true})).result.value;
+    await p.send('Page.navigate', {url:'http://127.0.0.1:' + site.address().port + '/outer'});
+    for (let i=0; i<100 && await js('frames[0]?.frames[0]?.document.title') !== 'First'; i++) await sleep(20);
+    eq(await js('frames[0].frames[0].document.title'), 'First');
+    await js("fetch('/api').then(r=>r.text()).then(t=>window.answer=t);1");
+    for (let i=0; i<100 && !api; i++) await sleep(20);
+    ok(api);
+    const at = cdp.events.length;
+    await p.send('Page.stopLoading');
+    await p.send('Page.stopLoading');
+    for (let i=0; i<100 && !closed; i++) await sleep(20);
+    ok(closed);
+    api.end('done');
+    for (let i=0; i<100 && await js('window.answer') !== 'done'; i++) await sleep(20);
+    eq(await js('window.answer'), 'done');
+    const events = cdp.events.slice(at).filter(e=>e.sessionId===p.sessionId);
+    const stops = events.filter(e=>e.method==='Page.frameStoppedLoading');
+    eq(stops.length, 3);
+    eq(new Set(stops.map(e=>e.params.frameId)).size, 3);
+    eq(events.some(e=>e.method==='Page.loadEventFired'), false);
+    const next = cdp.events.length;
+    await p.send("Page.navigate", {url:"http://127.0.0.1:" + site.address().port + "/next"});
+    await cdp.waitAny(e => e.sessionId === p.sessionId && e.method === "Page.loadEventFired" && cdp.events.indexOf(e) >= next);
+    await cdp.waitAny(e => e.sessionId === p.sessionId && e.method === "Page.frameStoppedLoading" && cdp.events.indexOf(e) >= next);
+    const later = cdp.events.slice(next).filter(e => e.sessionId === p.sessionId);
+    eq(later.filter(e => e.method === "Page.frameStoppedLoading").length, 1);
+  } finally {
+    release?.end(); api?.end(); site.closeAllConnections(); site.close();
+    await cdp.send('Target.closeTarget', {targetId:p.targetId});
+  }
+});

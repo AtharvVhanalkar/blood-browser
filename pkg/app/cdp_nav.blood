@@ -388,7 +388,14 @@ priv fn sync_phases(mut c: Cdp, mut p: web.Page) {
             c.emit_in(f, .Page, "Page.navigatedWithinDocument", "{\"frameId\":\"${c.frames[i].id}\",\"url\":${q(url)},\"navigationType\":\"historyApi\"}")
         }
         if !c.frames[i].seen.commit { continue }
-        if f == 0 && stopped { continue }
+        if stopped {
+            // Cancellation ends the loading interval without a successful load.
+            if c.frames[i].loading && !(f == 0 && c.nav.is_some()) && c.frames[i].pending_request == 0 {
+                c.frames[i].loading = false
+                c.emit_in(f, .Page, "Page.frameStoppedLoading", "{\"frameId\":\"${c.frames[i].id}\"}")
+            }
+            continue
+        }
         // `document.open` starts a finished document again.
         if opens != c.frames[i].opens {
             c.frames[i].opens = opens
